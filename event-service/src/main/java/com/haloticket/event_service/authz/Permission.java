@@ -15,5 +15,7 @@ public enum Permission {
     ORDERS_VIEW,
     ANALYTICS_VIEW,
     CHECKIN_SCAN,
-    CHECKIN_VIEW
+    CHECKIN_VIEW,
+    /** Write blog posts that link this event. Held by OWNER and ADMIN members, never by MANAGER or CHECKIN_STAFF. */
+    BLOG_MANAGE
 }

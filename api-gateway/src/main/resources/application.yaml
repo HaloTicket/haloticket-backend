@@ -41,6 +41,23 @@ spring:
           predicates:
             - Path=/api/events/**
 
+        # Nghiệp vụ Blog nằm trong event-service. Các route cụ thể này phải đứng trước route chung của ai-assistant-service
+        # (vốn cũng nhận /api/organizer/** và /api/admin/**).
+        - id: event-service-blog-public
+          uri: lb://EVENT-SERVICE
+          predicates:
+            - Path=/api/blog/categories, /api/blog/tags, /api/blog/posts, /api/blog/posts/**
+
+        - id: event-service-blog-organizer
+          uri: lb://EVENT-SERVICE
+          predicates:
+            - Path=/api/organizer/blog/posts, /api/organizer/blog/posts/**, /api/organizer/blog/media, /api/organizer/blog/media/**, /api/organizer/blog/tags
+
+        - id: event-service-blog-admin
+          uri: lb://EVENT-SERVICE
+          predicates:
+            - Path=/api/admin/blog/posts, /api/admin/blog/posts/**, /api/admin/blog/media, /api/admin/blog/media/**, /api/admin/blog/moderation, /api/admin/blog/moderation/**, /api/admin/blog/categories, /api/admin/blog/categories/**, /api/admin/blog/tags, /api/admin/blog/tags/**
+
         - id: ticket-service
           uri: lb://TICKET-SERVICE
           predicates:

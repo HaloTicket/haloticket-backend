@@ -497,12 +497,35 @@ jobs:
               echo "${ref:-${DOCKERHUB_USERNAME}/haloticket-$1:${IMAGE_TAG:-latest}}"
             }
 
+            ensure_notification_storage() {
+              local local_mongo
+              local_mongo="$(docker compose config --format json notification-service | python3 -c '
+            import json, sys
+            from urllib.parse import urlsplit
+
+            uri = json.load(sys.stdin)["services"]["notification-service"]["environment"]["NOTIFICATION_MONGODB_URI"]
+            hosts = urlsplit(uri).netloc.rsplit("@", 1)[-1].split(",")
+            local_hosts = {host.split(":", 1)[0].lower() for host in hosts}
+            print("yes" if uri.startswith("mongodb://") and "mongodb" in local_hosts else "no")
+            ' 2>/dev/null)" || { echo "notification-service: could not resolve MongoDB configuration"; return 1; }
+              if [ "$local_mongo" = "yes" ]; then
+                echo "notification-service: waiting for Compose MongoDB"
+                docker compose up -d --no-deps --no-recreate --wait --wait-timeout 120 mongodb || {
+                  echo "notification-service: Compose MongoDB did not become healthy"
+                  return 1
+                }
+              fi
+            }
+
             deploy_one() {
               local svc="$1" ref want cid have waited=0 status
               echo "=== $svc ==="
               if ! pull_with_retry "$svc"; then
                 echo "$svc: pull failed 3 times; the container is NOT recreated"
                 return 1
+              fi
+              if [ "$svc" = "notification-service" ]; then
+                ensure_notification_storage || return 1
               fi
               docker compose up -d --no-deps "$svc" || { echo "$svc: docker compose up failed"; return 1; }
 

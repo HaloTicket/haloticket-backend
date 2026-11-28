@@ -150,6 +150,15 @@ public class SecurityConfig {
                             .pathMatchers("/api/events/admin/reports", "/api/events/admin/reports/**",
                                     "/api/payments/admin/report-payments")
                             .access(SecurityConfig::adminOnly);
+                    // Blog (thuộc event-service): khu vực Admin yêu cầu ROLE_ADMIN tại gateway và kiểm tra lại ở event-service;
+                    // khu vực BTC yêu cầu đăng nhập tại gateway và kiểm tra quyền sở hữu/phạm vi sự kiện ở event-service;
+                    // công khai chỉ mở GET đọc nội dung/ảnh đã xuất bản và POST ghi nhận lượt xem.
+                    exchange.pathMatchers("/api/admin/blog/**").access(SecurityConfig::adminOnly)
+                            .pathMatchers("/api/organizer/blog/**").authenticated()
+                            .pathMatchers(HttpMethod.GET, "/api/blog/categories", "/api/blog/tags", "/api/blog/posts",
+                                    "/api/blog/posts/*").permitAll()
+                            .pathMatchers(HttpMethod.POST, "/api/blog/posts/*/views").permitAll()
+                            .pathMatchers("/api/blog/**").authenticated();
                     // Các route /api/organizer/** chỉ yêu cầu đăng nhập ở gateway.
                     // AI assistant kiểm tra quyền của người gọi theo sự kiện.
                     exchange.pathMatchers("/api/admin/**", "/api/payouts/admin/**", "/api/users/admin", "/api/users/admin/**",
