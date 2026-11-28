@@ -68,3 +68,5 @@ notification:
     auth-otp-group: ${AUTH_OTP_KAFKA_GROUP:notification-auth-otp}
     topic: ${NOTIFICATION_KAFKA_TOPIC:haloticket.notifications.v1}
     group: ${NOTIFICATION_KAFKA_GROUP:notification-service}
+    blog-topic: ${BLOG_NOTIFICATION_KAFKA_TOPIC:haloticket.blog.notification.v1}
+    blog-group: ${BLOG_NOTIFICATION_KAFKA_GROUP:notification-service-blog}
