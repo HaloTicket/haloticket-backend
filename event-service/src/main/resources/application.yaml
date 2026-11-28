@@ -4,6 +4,18 @@ server:
 spring:
   application:
     name: event-service
+  servlet:
+    multipart:
+      max-file-size: 10MB
+      max-request-size: 10MB
+  data:
+    redis:
+      host: ${SPRING_DATA_REDIS_HOST:localhost}
+      port: ${SPRING_DATA_REDIS_PORT:6379}
+      password: ${SPRING_DATA_REDIS_PASSWORD:secretpassword}
+      timeout: 2s
+  kafka:
+    bootstrap-servers: ${SPRING_KAFKA_BOOTSTRAP_SERVERS:${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}}
   security:
     oauth2:
       resourceserver:
@@ -34,3 +46,27 @@ eureka:
       defaultZone: http://localhost:8761/eureka/
   instance:
     prefer-ip-address: true
+
+blog:
+  media:
+    service-url: ${BLOG_MEDIA_SERVICE_URL:http://MEDIA-SERVICE}
+    public-base-url: ${BLOG_MEDIA_PUBLIC_BASE_URL:}
+    max-size-bytes: ${BLOG_MEDIA_MAX_SIZE_BYTES:5242880}
+  cache:
+    enabled: ${BLOG_CACHE_ENABLED:true}
+    categories-ttl-seconds: ${BLOG_CACHE_CATEGORIES_TTL_SECONDS:1800}
+    tags-ttl-seconds: ${BLOG_CACHE_TAGS_TTL_SECONDS:1800}
+    featured-ttl-seconds: ${BLOG_CACHE_FEATURED_TTL_SECONDS:300}
+    list-ttl-seconds: ${BLOG_CACHE_LIST_TTL_SECONDS:180}
+    detail-ttl-seconds: ${BLOG_CACHE_DETAIL_TTL_SECONDS:900}
+  views:
+    dedup-ttl-seconds: ${BLOG_VIEWS_DEDUP_TTL_SECONDS:1800}
+  notification:
+    kafka-topic: ${BLOG_NOTIFICATION_KAFKA_TOPIC:haloticket.blog.notification.v1}
+    outbox-poll-ms: ${BLOG_NOTIFICATION_OUTBOX_POLL_MS:1000}
+
+aws:
+  s3:
+    bucket: ${AWS_S3_BUCKET:haloticket-media-bucket}
+    region: ${AWS_REGION:ap-southeast-1}
+    endpoint: ${AWS_S3_ENDPOINT:}

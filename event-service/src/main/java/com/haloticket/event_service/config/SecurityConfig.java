@@ -103,6 +103,14 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.PATCH, ADMIN_WRITE_PATHS).hasRole("ADMIN")
                         .requestMatchers(HttpMethod.DELETE, ADMIN_WRITE_PATHS).hasRole("ADMIN")
                         .requestMatchers(HttpMethod.GET, "/api/events/**").permitAll()
+                        // Blog: công khai chỉ cho đọc bài/ảnh đã xuất bản và ghi nhận lượt xem; API BTC yêu cầu đăng nhập
+                        // (kiểm tra quyền sở hữu và phạm vi sự kiện trong service); API Admin yêu cầu ROLE_ADMIN.
+                        .requestMatchers("/api/admin/blog/**").hasRole("ADMIN")
+                        .requestMatchers("/api/organizer/blog/**").authenticated()
+                        .requestMatchers(HttpMethod.GET, "/api/blog/categories", "/api/blog/tags", "/api/blog/posts",
+                                "/api/blog/posts/*").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/blog/posts/*/views").permitAll()
+                        .requestMatchers("/api/blog/**").authenticated()
                         .requestMatchers(HttpMethod.POST, "/api/events/*/view").permitAll()
                         // booking-service ghi nhận lượt dùng voucher bằng token nội bộ dùng chung; controller sẽ kiểm tra token đó
                         .requestMatchers(HttpMethod.POST, "/api/events/vouchers/*/use").permitAll()
