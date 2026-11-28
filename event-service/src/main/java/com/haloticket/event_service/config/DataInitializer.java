@@ -149,6 +149,7 @@ public class DataInitializer implements CommandLineRunner {
         EventOrganizer organizer = EventOrganizer.builder()
                 .id("org-001")
                 .userId("22222222-2222-2222-2222-222222222222") // Liên kết với tài khoản người dùng của nhà tổ chức
+                .name("Halo Entertainment")
                 .description("Halo Entertainment Inc. - Đơn vị tổ chức sự kiện âm nhạc và văn hóa hàng đầu.")
                 .role(EventOrganizerRole.OWNER)
                 .status(EventOrganizerStatus.ACTIVE)

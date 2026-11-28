@@ -11,6 +11,7 @@ import org.springframework.stereotype.Repository;
 
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import java.util.Collection;
 import java.util.List;
 import com.haloticket.event_service.enums.StaffAssignmentStatus;
 
@@ -49,4 +50,8 @@ public interface EventRepository extends JpaRepository<Event, String>, JpaSpecif
     default List<Event> findMyEvents(String userId) {
         return findEventsOfStaff(userId, StaffAssignmentStatus.ACTIVE);
     }
+
+    /** Nạp các sự kiện theo danh sách id kèm hồ sơ nhà tổ chức để phân giải tên/hồ sơ BTC cho Blog. */
+    @Query("SELECT DISTINCT e FROM Event e LEFT JOIN FETCH e.organizers WHERE e.id IN :ids")
+    List<Event> findByIdInWithOrganizers(@Param("ids") Collection<String> ids);
 }
