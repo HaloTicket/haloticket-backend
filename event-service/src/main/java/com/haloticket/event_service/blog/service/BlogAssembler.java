@@ -11,10 +11,10 @@ import com.haloticket.event_service.blog.entity.BlogTaxonomy.Tag;
 import com.haloticket.event_service.blog.model.BlogModel.AuthorType;
 import com.haloticket.event_service.blog.model.BlogModel.RevisionStatus;
 import com.haloticket.event_service.blog.repository.*;
-import com.haloticket.event_service.entity.Event;
-import com.haloticket.event_service.entity.EventOrganizer;
-import com.haloticket.event_service.repository.EventOrganizerRepository;
-import com.haloticket.event_service.repository.EventRepository;
+import com.haloticket.event_service.event.entity.Event;
+import com.haloticket.event_service.event.entity.EventOrganizer;
+import com.haloticket.event_service.event.repository.EventOrganizerRepository;
+import com.haloticket.event_service.event.repository.EventRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 

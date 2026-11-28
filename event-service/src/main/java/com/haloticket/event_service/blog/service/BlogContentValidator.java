@@ -1,7 +1,7 @@
 package com.haloticket.event_service.blog.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.haloticket.event_service.search.VietnameseText;
+import com.haloticket.event_service.shared.text.VietnameseText;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 

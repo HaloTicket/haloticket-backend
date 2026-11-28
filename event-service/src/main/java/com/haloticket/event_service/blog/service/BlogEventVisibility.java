@@ -1,8 +1,8 @@
 package com.haloticket.event_service.blog.service;
 
-import com.haloticket.event_service.entity.Event;
-import com.haloticket.event_service.enums.EventStatus;
-import com.haloticket.event_service.repository.EventRepository;
+import com.haloticket.event_service.event.entity.Event;
+import com.haloticket.event_service.event.model.EventStatus;
+import com.haloticket.event_service.event.repository.EventRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 

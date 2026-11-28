@@ -1,6 +1,6 @@
 package com.haloticket.event_service.blog.service;
 
-import com.haloticket.event_service.search.VietnameseText;
+import com.haloticket.event_service.shared.text.VietnameseText;
 
 import java.util.UUID;
 

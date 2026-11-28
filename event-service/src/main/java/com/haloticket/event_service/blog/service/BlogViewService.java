@@ -1,6 +1,6 @@
 package com.haloticket.event_service.blog.service;
 
-import com.haloticket.event_service.authz.CallerIds;
+import com.haloticket.event_service.shared.authz.CallerIds;
 import com.haloticket.event_service.blog.dto.BlogDtos.ViewRecordResponse;
 import com.haloticket.event_service.blog.repository.BlogPostRepository;
 import com.haloticket.event_service.blog.repository.BlogPostRepository.PublishedGate;
