@@ -1,6 +1,6 @@
 package com.haloticket.event_service;
 
-import com.haloticket.event_service.config.DataInitializer;
+import com.haloticket.event_service.bootstrap.DataInitializer;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;

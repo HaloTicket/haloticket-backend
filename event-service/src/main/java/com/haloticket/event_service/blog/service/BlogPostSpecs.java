@@ -8,7 +8,7 @@ import com.haloticket.event_service.blog.entity.BlogRevisionLinks.RevisionTag;
 import com.haloticket.event_service.blog.model.BlogModel.AuthorType;
 import com.haloticket.event_service.blog.model.BlogModel.PostStatus;
 import com.haloticket.event_service.blog.model.BlogModel.RevisionStatus;
-import com.haloticket.event_service.search.VietnameseText;
+import com.haloticket.event_service.shared.text.VietnameseText;
 import jakarta.persistence.criteria.*;
 import org.springframework.data.jpa.domain.Specification;
 

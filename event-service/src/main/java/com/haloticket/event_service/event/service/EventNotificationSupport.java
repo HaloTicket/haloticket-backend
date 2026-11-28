@@ -1,0 +1,173 @@
+package com.haloticket.event_service.event.service;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.haloticket.event_service.event.entity.Event;
+import com.haloticket.event_service.event.model.EventApprovalStatus;
+import com.haloticket.event_service.member.entity.StaffAssignment;
+import com.haloticket.event_service.member.model.StaffAssignmentStatus;
+import com.haloticket.event_service.member.model.StaffRole;
+import com.haloticket.event_service.member.repository.StaffAssignmentRepository;
+import com.haloticket.event_service.shared.client.NotificationServiceClient;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.stereotype.Component;
+
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+
+/** Hỗ trợ dựng nội dung và phát thông báo vòng đời sự kiện qua Kafka và notification-service. */
+@Component
+class EventNotificationSupport {
+
+    /** Các mục trong biểu mẫu từ chối mà admin có thể đánh dấu, kèm nhãn mà nhà tổ chức đọc trong thông báo. */
+    private static final Map<String, String> FLAG_LABELS = Map.of(
+            "posterImage", "Poster & Banner", "title", "Tên & Mô tả", "dates", "Thời gian",
+            "tickets", "Hạng vé", "location", "Địa điểm", "paymentInfo", "Thanh toán");
+
+    private final StaffAssignmentRepository staffAssignmentRepository;
+    private final ObjectMapper objectMapper;
+    private final NotificationServiceClient notificationServiceClient;
+    private final KafkaTemplate<String, Object> kafkaTemplate;
+
+    @Autowired
+    EventNotificationSupport(
+            StaffAssignmentRepository staffAssignmentRepository,
+            ObjectMapper objectMapper,
+            ObjectProvider<NotificationServiceClient> notificationClientProvider,
+            ObjectProvider<KafkaTemplate<String, Object>> kafkaTemplateProvider) {
+        this(staffAssignmentRepository, objectMapper,
+                notificationClientProvider != null ? notificationClientProvider.getIfAvailable() : null,
+                kafkaTemplateProvider != null ? kafkaTemplateProvider.getIfAvailable() : null);
+    }
+
+    EventNotificationSupport(
+            StaffAssignmentRepository staffAssignmentRepository,
+            ObjectMapper objectMapper,
+            NotificationServiceClient notificationServiceClient,
+            KafkaTemplate<String, Object> kafkaTemplate) {
+        this.staffAssignmentRepository = staffAssignmentRepository;
+        this.objectMapper = objectMapper;
+        this.notificationServiceClient = notificationServiceClient;
+        this.kafkaTemplate = kafkaTemplate;
+    }
+
+    /** Người được báo về kết quả duyệt: OWNER đang hoạt động trong phân công của sự kiện; không có thì dùng giá trị mặc định {@code user_default_id}. */
+    String recipientOf(Event event) {
+        return staffAssignmentRepository.findByEventId(event.getId()).stream()
+                .filter(a -> a.getRole() == StaffRole.OWNER
+                        && a.getStatus() == StaffAssignmentStatus.ACTIVE && a.getUserId() != null)
+                .map(StaffAssignment::getUserId).findFirst().orElse("user_default_id");
+    }
+
+    /** Gửi thông báo kết quả duyệt (lần đầu hoặc duyệt bản cập nhật) tới chủ sự kiện. */
+    void notifyApprovalDecision(Event event, String recipientUserId, EventApprovalStatus prevStatus) {
+        Map<String, Object> approvalVariables = eventNotificationVariables(event, List.of());
+        if (prevStatus == EventApprovalStatus.UPDATE_PENDING) {
+            publish(recipientUserId, "EVENT_UPDATE_APPROVED", "Sự kiện đã được phê duyệt cập nhật!",
+                    "Các thay đổi cập nhật cho sự kiện \"" + event.getTitle() + "\" đã được phê duyệt.", approvalVariables);
+        } else {
+            publish(recipientUserId, "EVENT_APPROVED", "Sự kiện đã được phê duyệt!",
+                    "Sự kiện \"" + event.getTitle() + "\" của bạn đã được phê duyệt chính thức.", approvalVariables);
+        }
+    }
+
+    /** Gửi thông báo từ chối sự kiện kèm lý do, các mục cần sửa và đường dẫn tới trang chỉnh sửa. */
+    void notifyRejection(Event event, String recipientUserId, String reason, String notes) {
+        List<String> flagged = flaggedFieldsOf(notes);
+        String where = flagged.isEmpty() ? "" : " Mục cần sửa: "
+                + flagged.stream().map(FLAG_LABELS::get).collect(Collectors.joining(", ")) + ".";
+        publish(recipientUserId, "EVENT_REJECTED", "Sự kiện đã bị từ chối, xem lý do.",
+                "Sự kiện \"" + event.getTitle() + "\" của bạn bị từ chối phê duyệt. Lý do: "
+                        + shorten(reason != null && !reason.isBlank() ? reason : "Cần chỉnh sửa lại thông tin.", 500) + "."
+                        + where + " Nhấn vào để xem chi tiết và chỉnh sửa.",
+                eventNotificationVariables(event, flagged));
+    }
+
+    /** Gửi thông báo không kèm dữ liệu bổ sung. */
+    void publish(String userId, String type, String title, String message) {
+        publish(userId, type, title, message, null);
+    }
+
+    /**
+     * Gửi thông báo cho người dùng (hoặc nhóm như {@code ADMIN}) qua Kafka (topic {@code haloticket.direct.notification.v1}) và qua notification-service nếu có. Lỗi gửi bị bỏ qua để không ảnh hưởng nghiệp vụ chính.
+     * @param userId người nhận, rỗng thì không gửi
+     * @param type loại thông báo
+     * @param title tiêu đề
+     * @param message nội dung
+     * @param variables dữ liệu kèm theo (dạng JSON), có thể null
+     */
+    void publish(String userId, String type, String title, String message, Map<String, Object> variables) {
+        if (userId == null || userId.isBlank()) return;
+
+        Map<String, String> payload = new HashMap<>();
+        payload.put("userId", userId);
+        payload.put("recipientUserId", userId);
+        payload.put("type", type);
+        payload.put("title", title);
+        payload.put("message", message);
+        payload.put("timestamp", LocalDateTime.now().toString());
+        if (variables != null && !variables.isEmpty()) {
+            try {
+                payload.put("variables", objectMapper.writeValueAsString(variables));
+            } catch (Exception e) {
+                // thông báo vẫn được gửi, chỉ thiếu dữ liệu kèm theo
+            }
+        }
+
+        if (kafkaTemplate != null) {
+            try {
+                String json = objectMapper.writeValueAsString(payload);
+                kafkaTemplate.send("haloticket.direct.notification.v1", userId, json);
+            } catch (Exception e) {
+                // bỏ qua lỗi, thông báo không được làm hỏng nghiệp vụ chính
+            }
+        }
+
+        if (notificationServiceClient != null) {
+            try {
+                notificationServiceClient.publishNotification(new HashMap<>(payload));
+            } catch (Exception e) {
+                // bỏ qua lỗi, thông báo không được làm hỏng nghiệp vụ chính
+            }
+        }
+    }
+
+    /** Các admin đã đánh dấu (ghi chú từ chối là JSON gồm flaggedFields, noteText, flaggedQuotes); tên không biết sẽ bị bỏ. */
+    private List<String> flaggedFieldsOf(String notes) {
+        if (notes == null || notes.isBlank()) return List.of();
+        try {
+            JsonNode root = objectMapper.readTree(notes);
+            List<String> out = new ArrayList<>();
+            for (JsonNode field : root.path("flaggedFields")) {
+                String name = field.asText("");
+                if (FLAG_LABELS.containsKey(name) && !out.contains(name)) out.add(name);
+            }
+            return out;
+        } catch (Exception e) {
+            return List.of();
+        }
+    }
+
+    /** Dữ liệu để web mở đúng sự kiện từ thông báo: id sự kiện, đường dẫn cần tới và các mục cần sửa. */
+    private static Map<String, Object> eventNotificationVariables(Event event, List<String> flaggedFields) {
+        Map<String, Object> variables = new LinkedHashMap<>();
+        variables.put("eventId", event.getId());
+        variables.put("link", "/organizer/events/" + event.getId() + "/manage/edit");
+        if (!flaggedFields.isEmpty()) variables.put("flaggedFields", flaggedFields);
+        return variables;
+    }
+
+    /** Rút gọn văn bản còn tối đa {@code max} ký tự, thêm dấu ba chấm khi bị cắt. */
+    private static String shorten(String text, int max) {
+        String value = text == null ? "" : text.strip();
+        return value.length() <= max ? value : value.substring(0, max - 1) + "…";
+    }
+}
+

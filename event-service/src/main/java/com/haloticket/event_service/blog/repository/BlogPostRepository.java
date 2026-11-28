@@ -2,8 +2,8 @@ package com.haloticket.event_service.blog.repository;
 
 import com.haloticket.event_service.blog.entity.BlogPost;
 import com.haloticket.event_service.blog.model.BlogModel.PostStatus;
-import com.haloticket.event_service.enums.StaffAssignmentStatus;
-import com.haloticket.event_service.enums.StaffRole;
+import com.haloticket.event_service.member.model.StaffAssignmentStatus;
+import com.haloticket.event_service.member.model.StaffRole;
 import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;

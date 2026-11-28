@@ -1,9 +1,9 @@
 package com.haloticket.event_service.blog.service;
 
-import com.haloticket.event_service.authz.CallerIds;
-import com.haloticket.event_service.client.UserServiceClient;
-import com.haloticket.event_service.dto.response.OrganizerEligibilityResponse;
-import com.haloticket.event_service.service.EventAccessService;
+import com.haloticket.event_service.shared.authz.CallerIds;
+import com.haloticket.event_service.shared.client.UserServiceClient;
+import com.haloticket.event_service.shared.client.OrganizerEligibilityResponse;
+import com.haloticket.event_service.shared.authz.EventAccessService;
 import feign.FeignException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;

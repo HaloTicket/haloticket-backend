@@ -1,16 +1,16 @@
 package com.haloticket.event_service.blog.service;
 
-import com.haloticket.event_service.authz.EventPermissions;
-import com.haloticket.event_service.authz.Permission;
-import com.haloticket.event_service.authz.RolePermissions;
+import com.haloticket.event_service.shared.authz.EventPermissions;
+import com.haloticket.event_service.shared.authz.Permission;
+import com.haloticket.event_service.shared.authz.RolePermissions;
 import com.haloticket.event_service.blog.entity.BlogPost;
 import com.haloticket.event_service.blog.entity.BlogRevisionLinks.RevisionEvent;
 import com.haloticket.event_service.blog.model.BlogModel;
 import com.haloticket.event_service.blog.repository.BlogPostRepository;
 import com.haloticket.event_service.blog.repository.BlogRevisionEventRepository;
-import com.haloticket.event_service.enums.StaffAssignmentStatus;
-import com.haloticket.event_service.enums.StaffRole;
-import com.haloticket.event_service.repository.StaffAssignmentRepository;
+import com.haloticket.event_service.member.model.StaffAssignmentStatus;
+import com.haloticket.event_service.member.model.StaffRole;
+import com.haloticket.event_service.member.repository.StaffAssignmentRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;

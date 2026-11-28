@@ -1,0 +1,236 @@
+package com.haloticket.event_service.event.service;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.haloticket.event_service.catalogconfig.dto.EventCategoryResponse;
+import com.haloticket.event_service.catalogconfig.entity.EventCategory;
+import com.haloticket.event_service.event.dto.EventResponse;
+import com.haloticket.event_service.event.dto.EventShowtimeDto;
+import com.haloticket.event_service.event.dto.OrganizerDto;
+import com.haloticket.event_service.event.dto.TicketsSyncDto;
+import com.haloticket.event_service.event.entity.Event;
+import com.haloticket.event_service.event.entity.EventOrganizer;
+import com.haloticket.event_service.event.repository.EventRepository;
+import com.haloticket.event_service.member.dto.EventMemberResponse;
+import com.haloticket.event_service.member.repository.StaffAssignmentRepository;
+import com.haloticket.event_service.shared.client.TicketServiceClient;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Component;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+
+/** Chuyển đổi entity sự kiện và danh mục sang DTO trả về, ghép dữ liệu vé từ ticket-service và đội ngũ sự kiện. */
+@Component
+@RequiredArgsConstructor
+class EventResponseMapper {
+
+    private final EventRepository eventRepository;
+    private final StaffAssignmentRepository staffAssignmentRepository;
+    private final TicketServiceClient ticketServiceClient;
+    private final ObjectMapper objectMapper;
+
+    /** Dựng response đầy đủ của sự kiện: nhà tổ chức, suất diễn, câu hỏi tùy chỉnh, danh sách vé (ưu tiên ticket-service, dự phòng bản chụp cục bộ, bỏ vé ẩn), giá thấp nhất và trạng thái đồng bộ vé. Nếu giá thấp nhất tính được khác giá đang lưu thì cập nhật lại vào sự kiện. */
+    EventResponse toEventResponse(Event event) {
+        if (event == null)
+            return null;
+
+        OrganizerDto organizerDto = null;
+        if (event.getOrganizers() != null && !event.getOrganizers().isEmpty()) {
+            EventOrganizer org = event.getOrganizers().get(0);
+            organizerDto = OrganizerDto.builder()
+                    .id(org.getId())
+                    .userId(org.getUserId())
+                    .name(org.getName() != null ? org.getName() : "Halo Entertainment")
+                    .avatar(org.getAvatarUrl() != null ? org.getAvatarUrl()
+                            : "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=200&q=80")
+                    .description(org.getDescription())
+                    .build();
+        }
+
+        String poster = event.getBannerUrl() != null ? event.getBannerUrl() : event.getThumbnailUrl();
+
+        // lấy vé động từ ticket-service, nếu không được thì dùng JSON lưu cục bộ
+        boolean[] ticketsUnavailable = new boolean[1];
+        Object ticketsObj = fetchTicketsFromTicketService(event.getId(), ticketsUnavailable);
+        if (ticketsObj instanceof List<?> list) {
+            List<Object> activeTickets = new ArrayList<>();
+            for (Object t : list) {
+                if (t instanceof Map<?, ?> tMap) {
+                    Object status = tMap.get("ticketTypeStatus");
+                    if ("HIDDEN".equalsIgnoreCase(String.valueOf(status))) continue;
+                    activeTickets.add(t);
+                } else {
+                    activeTickets.add(t);
+                }
+            }
+            ticketsObj = activeTickets;
+        }
+        if ((ticketsObj == null || (ticketsObj instanceof List && ((List<?>) ticketsObj).isEmpty()))
+                && event.getTicketsData() != null && !event.getTicketsData().trim().isEmpty()) {
+            try {
+                Object parsed = objectMapper.readValue(event.getTicketsData(), Object.class);
+                if (parsed instanceof List<?> list) {
+                    List<Object> validTickets = new ArrayList<>();
+                    for (Object item : list) {
+                        if (item instanceof Map<?, ?> map) {
+                            boolean isStaleShowtime = map.containsKey("startTime") && !map.containsKey("price");
+                            if (!isStaleShowtime) {
+                                validTickets.add(item);
+                            }
+                        } else {
+                            validTickets.add(item);
+                        }
+                    }
+                    ticketsObj = validTickets.isEmpty() ? null : validTickets;
+                } else {
+                    ticketsObj = parsed;
+                }
+            } catch (Exception e) {
+                ticketsObj = event.getTicketsData();
+            }
+        }
+
+        Object customQuestionsObj = null;
+        if (event.getCustomQuestionsData() != null && !event.getCustomQuestionsData().trim().isEmpty()) {
+            try {
+                customQuestionsObj = objectMapper.readValue(event.getCustomQuestionsData(), Object.class);
+            } catch (Exception e) {
+                customQuestionsObj = event.getCustomQuestionsData();
+            }
+        }
+
+        List<EventShowtimeDto> showtimesDto = null;
+        if (event.getShowtimes() != null && !event.getShowtimes().isEmpty()) {
+            showtimesDto = event.getShowtimes().stream()
+                    .map(st -> EventShowtimeDto.builder()
+                            .id(st.getId())
+                            .name(st.getName())
+                            .startTime(st.getStartTime())
+                            .endTime(st.getEndTime())
+                            .saleStartTime(st.getSaleStartTime())
+                            .saleEndTime(st.getSaleEndTime())
+                            .build())
+                    .collect(Collectors.toList());
+        }
+
+        Double computedMinPrice = null;
+        if (ticketsObj instanceof List<?> list && !list.isEmpty()) {
+            Double min = null;
+            for (Object item : list) {
+                if (item instanceof Map<?, ?> map) {
+                    Object p = map.get("price");
+                    if (p != null) {
+                        try {
+                            double val = Double.parseDouble(p.toString());
+                            if (min == null || val < min) min = val;
+                        } catch (Exception ignored) {}
+                    }
+                }
+            }
+            if (min != null) {
+                computedMinPrice = min;
+            }
+        }
+        if (computedMinPrice == null) {
+            computedMinPrice = event.getMinPrice();
+        } else if (event.getMinPrice() == null || !computedMinPrice.equals(event.getMinPrice())) {
+            event.setMinPrice(computedMinPrice);
+            try {
+                eventRepository.save(event);
+            } catch (Exception ignored) {}
+        }
+
+        return EventResponse.builder()
+                .id(event.getId())
+                .title(event.getTitle())
+                .description(event.getDescription())
+                .descriptionText(event.getDescription())
+                .bannerUrl(event.getBannerUrl())
+                .thumbnailUrl(event.getThumbnailUrl())
+                .posterImage(poster)
+                .locationType(event.getLocationType())
+                .locationName(event.getLocationName())
+                .city(event.getCity())
+                .ward(event.getWard())
+                .address(event.getAddress())
+                .galleryImages(event.getGalleryImages())
+                .datesSummary(event.getDatesSummary())
+                .extraDaysCount(event.getExtraDaysCount() != null ? event.getExtraDaysCount() : 5)
+                .minPrice(computedMinPrice)
+                .eventStatus(event.getEventStatus())
+                .startTime(event.getStartTime())
+                .endTime(event.getEndTime())
+                .categoryId(event.getCategory() != null ? event.getCategory().getId() : null)
+                .categoryName(event.getCategory() != null ? event.getCategory().getName() : null)
+                .eventApprovalStatus(
+                        event.getEventApprovalStatus() != null ? event.getEventApprovalStatus().name() : "PENDING")
+                .rejectionReason(event.getRejectionReason())
+                .rejectionNotes(event.getRejectionNotes())
+                .submittedAt(event.getCreatedAt() != null ? event.getCreatedAt().toString() : "Mới gửi")
+                .isPrivate(event.getIsPrivate())
+                .confirmationMessage(event.getConfirmationMessage())
+                .enableCustomQuestions(event.getEnableCustomQuestions())
+                .questionScope(event.getQuestionScope())
+                .showtimes(showtimesDto)
+                .tickets(ticketsObj)
+                .customQuestions(customQuestionsObj)
+                .organizer(organizerDto)
+                .ticketsSync(ticketsUnavailable[0]
+                        // không đọc được ticket-service: danh sách vé ở trên (nếu có) chỉ là bản chụp cục bộ, không phải dữ liệu đã lưu thật
+                        ? TicketsSyncDto.builder().status("UNAVAILABLE").error("TICKET_SERVICE_UNAVAILABLE")
+                                .syncedAt(event.getTicketsSyncedAt()).build()
+                        : TicketsSyncDto.builder()
+                                .status(event.getTicketsSyncStatus() != null ? event.getTicketsSyncStatus().name() : null)
+                                .error(event.getTicketsSyncError()).syncedAt(event.getTicketsSyncedAt()).build())
+                .staffAssignments(staffAssignmentRepository.findByEventId(event.getId()).stream()
+                        .map(a -> EventMemberResponse.builder()
+                                .id(a.getId())
+                                .name(a.getName())
+                                .email(a.getEmail())
+                                .role(a.getRole())
+                                .status(a.getStatus().name())
+                                .build())
+                        .collect(Collectors.toList()))
+                .build();
+    }
+
+    /** Chuyển danh mục sang response; trạng thái trống được coi là {@code ACTIVE}. */
+    EventCategoryResponse toCategoryResponse(EventCategory category) {
+        if (category == null)
+            return null;
+        return EventCategoryResponse.builder()
+                .id(category.getId())
+                .name(category.getName())
+                .description(category.getDescription())
+                .status(category.getStatus() != null ? category.getStatus().name() : "ACTIVE")
+                .slug(category.getSlug())
+                .imageUrl(category.getImageUrl())
+                .icon(category.getIcon())
+                .sortOrder(category.getSortOrder())
+                .build();
+    }
+
+    /**
+     * Lấy danh sách loại vé của sự kiện từ ticket-service (ưu tiên danh sách đầy đủ, nếu rỗng thì lấy danh sách đang bán).
+     * @param eventId id sự kiện
+     * @param unavailable mảng một phần tử, được đặt true khi không gọi được ticket-service
+     * @return danh sách vé hoặc null
+     */
+    private Object fetchTicketsFromTicketService(String eventId, boolean[] unavailable) {
+        if (eventId == null)
+            return null;
+        try {
+            Object all = ticketServiceClient.getAllTicketTypesByEventId(eventId);
+            if (all instanceof List<?> list && !list.isEmpty()) {
+                return all;
+            }
+            return ticketServiceClient.getTicketTypesByEventId(eventId);
+        } catch (Exception e) {
+            unavailable[0] = true;
+            return null;
+        }
+    }
+}
+
