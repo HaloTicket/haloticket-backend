@@ -14,6 +14,8 @@ spring:
       port: ${SPRING_DATA_REDIS_PORT:6379}
       password: ${SPRING_DATA_REDIS_PASSWORD:secretpassword}
       timeout: 2s
+  mongodb:
+    uri: ${EVENT_MONGODB_URI:mongodb://localhost:27017/haloticket_interactions?directConnection=true}
   kafka:
     bootstrap-servers: ${SPRING_KAFKA_BOOTSTRAP_SERVERS:${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}}
   security:
@@ -70,3 +72,7 @@ aws:
     bucket: ${AWS_S3_BUCKET:haloticket-media-bucket}
     region: ${AWS_REGION:ap-southeast-1}
     endpoint: ${AWS_S3_ENDPOINT:}
+
+interaction:
+  mongo:
+    initialize: ${INTERACTION_MONGO_INITIALIZE:true}

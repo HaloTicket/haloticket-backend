@@ -102,13 +102,25 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.PUT, ADMIN_WRITE_PATHS).hasRole("ADMIN")
                         .requestMatchers(HttpMethod.PATCH, ADMIN_WRITE_PATHS).hasRole("ADMIN")
                         .requestMatchers(HttpMethod.DELETE, ADMIN_WRITE_PATHS).hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.GET, "/api/events/*/review-eligibility").authenticated()
                         .requestMatchers(HttpMethod.GET, "/api/events/**").permitAll()
+                        // Hồ sơ công khai Ban tổ chức (đọc) và quản lý Ban tổ chức (đã đăng nhập)
+                        .requestMatchers("/api/organizers/*/follow").authenticated()
+                        .requestMatchers(HttpMethod.GET, "/api/organizers/**").permitAll()
+                        .requestMatchers("/api/organizer/organizations", "/api/organizer/organizations/**").authenticated()
+                        // Interaction Module (Review, Rating, Event Q&A, Report, Moderation)
+                        .requestMatchers("/api/admin/interactions/**", "/api/admin/reports/**").hasRole("ADMIN")
+                        .requestMatchers("/api/organizer/reviews", "/api/organizer/reviews/**",
+                                "/api/organizer/events/*/reviews", "/api/organizer/events/*/questions",
+                                "/api/organizer/questions/**").authenticated()
+                        .requestMatchers("/api/me/reviews", "/api/me/reviews/**", "/api/reviews/**",
+                                "/api/comments", "/api/comments/**", "/api/interactions/**").authenticated()
                         // Blog: công khai chỉ cho đọc bài/ảnh đã xuất bản và ghi nhận lượt xem; API BTC yêu cầu đăng nhập
                         // (kiểm tra quyền sở hữu và phạm vi sự kiện trong service); API Admin yêu cầu ROLE_ADMIN.
                         .requestMatchers("/api/admin/blog/**").hasRole("ADMIN")
                         .requestMatchers("/api/organizer/blog/**").authenticated()
                         .requestMatchers(HttpMethod.GET, "/api/blog/categories", "/api/blog/tags", "/api/blog/posts",
-                                "/api/blog/posts/*").permitAll()
+                                "/api/blog/posts/*", "/api/blog/posts/*/comments").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/blog/posts/*/views").permitAll()
                         .requestMatchers("/api/blog/**").authenticated()
                         .requestMatchers(HttpMethod.POST, "/api/events/*/view").permitAll()

@@ -11,6 +11,7 @@ import com.haloticket.event_service.event.entity.EventOrganizer;
 import com.haloticket.event_service.event.entity.EventShowtime;
 import com.haloticket.event_service.member.entity.StaffAssignment;
 import com.haloticket.event_service.event.model.EventApprovalStatus;
+import com.haloticket.event_service.event.model.EventOrganizerStatus;
 import com.haloticket.event_service.event.model.EventStatus;
 import com.haloticket.event_service.member.model.StaffAssignmentStatus;
 import com.haloticket.event_service.member.model.StaffRole;
@@ -18,6 +19,15 @@ import com.haloticket.event_service.event.model.TicketSyncStatus;
 import com.haloticket.event_service.catalogconfig.repository.EventCategoryRepository;
 import com.haloticket.event_service.event.repository.EventOrganizerRepository;
 import com.haloticket.event_service.event.repository.EventRepository;
+import com.haloticket.event_service.organizer.authz.OrganizerAccessService;
+import com.haloticket.event_service.organizer.authz.OrganizerPermission;
+import com.haloticket.event_service.organizer.authz.OrganizerRolePermissions;
+import com.haloticket.event_service.organizer.entity.OrganizerMember;
+import com.haloticket.event_service.organizer.model.OrganizerMemberRole;
+import com.haloticket.event_service.organizer.model.OrganizerMembershipStatus;
+import com.haloticket.event_service.organizer.model.OrganizerVerificationStatus;
+import com.haloticket.event_service.organizer.repository.OrganizerMemberRepository;
+import com.haloticket.event_service.organizer.service.OrganizerSlugger;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
@@ -44,6 +54,9 @@ public class EventCatalogWriter {
     private final EventCategoryRepository eventCategoryRepository;
     private final EventOrganizerRepository eventOrganizerRepository;
     private final EventPermissions eventPermissions;
+    private final OrganizerMemberRepository organizerMemberRepository;
+    private final OrganizerAccessService organizerAccessService;
+    private final OrganizerSlugger organizerSlugger;
     private final ObjectMapper objectMapper;
 
     /** Ai được sửa sự kiện: OWNER hoặc ADMIN của sự kiện (phân công ACTIVE) hoặc admin nền tảng. */
@@ -73,28 +86,18 @@ public class EventCatalogWriter {
             eventToSave = new Event();
         }
 
-        // tạo mới hoặc cập nhật hồ sơ nhà tổ chức
-        List<EventOrganizer> organizers = new ArrayList<>();
-        EventOrganizer organizer = eventOrganizerRepository
-                .findFirstByUserIdOrderByCreatedAtDesc(uid)
-                .orElseGet(() -> EventOrganizer.builder()
-                        .userId(uid)
-                        .name(request.getOrganizerName())
-                        .description(request.getOrganizerInfo())
-                        .avatarUrl(request.getOrganizerLogo())
-                        .build());
-
-        organizer.setUserId(uid);
-        if (request.getOrganizerName() != null && !request.getOrganizerName().trim().isEmpty()) {
-            organizer.setName(request.getOrganizerName());
+        // phân giải hồ sơ nhà tổ chức theo organizerId tường minh hoặc kế thừa/legacy
+        boolean isNewEvent = eventToSave.getId() == null;
+        if (isNewEvent) {
+            eventToSave.setCreatedBy(uid);
         }
-        if (request.getOrganizerInfo() != null)
-            organizer.setDescription(request.getOrganizerInfo());
-        if (request.getOrganizerLogo() != null)
-            organizer.setAvatarUrl(request.getOrganizerLogo());
 
-        organizer = eventOrganizerRepository.save(organizer);
-        organizers.add(organizer);
+        List<EventOrganizer> organizers = new ArrayList<>();
+        EventOrganizer organizer = resolveAndPersistOrganizer(request, eventToSave, uid);
+        if (organizer != null) {
+            organizers.add(organizer);
+            eventToSave.setPrimaryOrganizerId(organizer.getId());
+        }
 
         // tự tạo phân công OWNER cho người tạo, trong cùng lần lưu với sự kiện
         if (eventToSave.getId() == null) {
@@ -272,7 +275,9 @@ public class EventCatalogWriter {
         }
 
         eventToSave.setCategory(category);
-        eventToSave.setOrganizers(organizers);
+        if (organizer != null) {
+            eventToSave.setOrganizers(organizers);
+        }
 
         Event saved = eventRepository.save(eventToSave);
 
@@ -335,5 +340,128 @@ public class EventCatalogWriter {
     /** Cắt chuỗi còn tối đa 64 ký tự; null giữ nguyên. */
     private static String truncate(String s) {
         return s == null || s.length() <= 64 ? s : s.substring(0, 64);
+    }
+
+    private EventOrganizer resolveAndPersistOrganizer(EventCreateRequest request, Event eventToSave, String uid) {
+        boolean platformAdmin = EventAccessService.isPlatformAdmin();
+
+        // Case A: request chỉ định tường minh organizerId
+        if (request.getOrganizerId() != null && !request.getOrganizerId().isBlank()) {
+            String requestedOrgId = request.getOrganizerId().trim();
+            if (!organizerAccessService.forUser(uid, requestedOrgId, platformAdmin)
+                    .has(OrganizerPermission.ORGANIZER_UPDATE)) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "ORGANIZER_ACCESS_DENIED");
+            }
+            EventOrganizer org = eventOrganizerRepository.findById(requestedOrgId)
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "ORGANIZER_NOT_FOUND"));
+            applyOrganizerUpdatesIfPresent(org, request);
+            if (org.getSlug() == null || org.getSlug().isBlank()) {
+                org.setSlug(organizerSlugger.uniqueSlug(org.getName()));
+            }
+            return eventOrganizerRepository.save(org);
+        }
+
+        // Case B: chỉnh sửa sự kiện đã tồn tại mà không truyền organizerId
+        if (eventToSave.getId() != null) {
+            if (eventToSave.getPrimaryOrganizerId() != null && !eventToSave.getPrimaryOrganizerId().isBlank()) {
+                EventOrganizer existingOrg = eventOrganizerRepository.findById(eventToSave.getPrimaryOrganizerId())
+                        .orElse(null);
+                if (existingOrg != null) {
+                    boolean canEditOrg = platformAdmin
+                            || organizerAccessService.forUser(uid, existingOrg.getId(), false)
+                                    .has(OrganizerPermission.ORGANIZER_UPDATE);
+                    if (canEditOrg) {
+                        applyOrganizerUpdatesIfPresent(existingOrg, request);
+                        if (existingOrg.getSlug() == null || existingOrg.getSlug().isBlank()) {
+                            existingOrg.setSlug(organizerSlugger.uniqueSlug(existingOrg.getName()));
+                        }
+                        return eventOrganizerRepository.save(existingOrg);
+                    }
+                    return existingOrg;
+                }
+            }
+
+            List<EventOrganizer> legacyOrgs = eventToSave.getOrganizers();
+            if (legacyOrgs != null && legacyOrgs.size() == 1 && legacyOrgs.get(0) != null) {
+                EventOrganizer single = legacyOrgs.get(0);
+                boolean canEditOrg = platformAdmin
+                        || organizerAccessService.forUser(uid, single.getId(), false)
+                                .has(OrganizerPermission.ORGANIZER_UPDATE);
+                if (canEditOrg) {
+                    applyOrganizerUpdatesIfPresent(single, request);
+                    if (single.getSlug() == null || single.getSlug().isBlank()) {
+                        single.setSlug(organizerSlugger.uniqueSlug(single.getName()));
+                    }
+                    return eventOrganizerRepository.save(single);
+                }
+                return single;
+            }
+            // Sự kiện kế thừa mơ hồ (0 hoặc >1 BTC liên kết): giữ nguyên primaryOrganizerId = null và liên kết cũ để đối soát.
+            return null;
+        }
+
+        // Case C: tạo mới sự kiện mà không truyền organizerId -> chỉ chọn hồ sơ khi duy nhất và có quyền hợp lệ
+        List<OrganizerMember> allMemberships = organizerMemberRepository.findByUserId(uid);
+        List<String> updatableOrgIds = allMemberships.stream()
+                .filter(m -> m.getMembershipStatus() == OrganizerMembershipStatus.ACTIVE
+                        && OrganizerRolePermissions.of(m.getRole()).contains(OrganizerPermission.ORGANIZER_UPDATE))
+                .map(OrganizerMember::getOrganizerId)
+                .distinct()
+                .toList();
+        List<EventOrganizer> authorizedOrgs = updatableOrgIds.isEmpty()
+                ? List.of()
+                : eventOrganizerRepository.findByIdIn(updatableOrgIds).stream()
+                        .filter(o -> o.getStatus() != EventOrganizerStatus.REVOKED)
+                        .toList();
+
+        if (authorizedOrgs.size() == 1) {
+            EventOrganizer singleOrg = authorizedOrgs.get(0);
+            applyOrganizerUpdatesIfPresent(singleOrg, request);
+            if (singleOrg.getSlug() == null || singleOrg.getSlug().isBlank()) {
+                singleOrg.setSlug(organizerSlugger.uniqueSlug(singleOrg.getName()));
+            }
+            return eventOrganizerRepository.save(singleOrg);
+        }
+        if (authorizedOrgs.size() > 1) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "ORGANIZER_SELECTION_REQUIRED");
+        }
+
+        // Không có tư cách BTC hợp lệ: nếu đã từng có membership (revoked/suspended/thiếu quyền) hoặc có hồ sơ cũ chưa di trú -> từ chối
+        if (!allMemberships.isEmpty() || !eventOrganizerRepository.findByUserIdOrderByCreatedAtDesc(uid).isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "ORGANIZER_ACCESS_DENIED");
+        }
+
+        // Người dùng hoàn toàn mới chưa từng có hồ sơ/membership BTC nào: tạo hồ sơ đầu tiên cùng OWNER ACTIVE
+        EventOrganizer organizer = EventOrganizer.builder()
+                .userId(uid)
+                .name(request.getOrganizerName())
+                .description(request.getOrganizerInfo())
+                .avatarUrl(request.getOrganizerLogo())
+                .slug(organizerSlugger.uniqueSlug(request.getOrganizerName()))
+                .verificationStatus(OrganizerVerificationStatus.UNVERIFIED)
+                .status(EventOrganizerStatus.ACTIVE)
+                .build();
+        organizer = eventOrganizerRepository.save(organizer);
+        organizerMemberRepository.save(OrganizerMember.builder()
+                .organizerId(organizer.getId())
+                .userId(uid)
+                .role(OrganizerMemberRole.OWNER)
+                .membershipStatus(OrganizerMembershipStatus.ACTIVE)
+                .invitedBy(uid)
+                .joinedAt(LocalDateTime.now())
+                .build());
+        return organizer;
+    }
+
+    private static void applyOrganizerUpdatesIfPresent(EventOrganizer organizer, EventCreateRequest request) {
+        if (request.getOrganizerName() != null && !request.getOrganizerName().trim().isEmpty()) {
+            organizer.setName(request.getOrganizerName().trim());
+        }
+        if (request.getOrganizerInfo() != null) {
+            organizer.setDescription(request.getOrganizerInfo());
+        }
+        if (request.getOrganizerLogo() != null) {
+            organizer.setAvatarUrl(request.getOrganizerLogo());
+        }
     }
 }

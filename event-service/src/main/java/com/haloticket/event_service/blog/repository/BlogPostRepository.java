@@ -5,6 +5,8 @@ import com.haloticket.event_service.blog.model.BlogModel.PostStatus;
 import com.haloticket.event_service.member.model.StaffAssignmentStatus;
 import com.haloticket.event_service.member.model.StaffRole;
 import jakarta.persistence.LockModeType;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Lock;
@@ -13,6 +15,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.util.Collection;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 
@@ -48,6 +51,13 @@ public interface BlogPostRepository extends JpaRepository<BlogPost, String>, Jpa
 
     List<BlogPost> findByStatusAndDeletedAtIsNullAndPublishedRevisionIdIsNotNull(PostStatus status);
 
+    @Query("""
+            select p from BlogPost p where p.organizerProfileId in :organizerIds and p.status = 'PUBLISHED'
+              and p.deletedAt is null and p.publishedRevisionId is not null and p.publishedAt between :since and :now
+            """)
+    List<BlogPost> findRecentFollowerPosts(@Param("organizerIds") Collection<String> organizerIds,
+                                          @Param("since") LocalDateTime since, @Param("now") LocalDateTime now);
+
     @Query("select p.id as id, p.publishedRevisionId as publishedRevisionId, p.viewCount as viewCount "
             + "from BlogPost p where p.slug = :slug and p.status = 'PUBLISHED' and p.deletedAt is null and p.publishedRevisionId is not null")
     Optional<PublishedGate> findPublishedGateBySlug(@Param("slug") String slug);
@@ -67,4 +77,17 @@ public interface BlogPostRepository extends JpaRepository<BlogPost, String>, Jpa
 
     @Query("select coalesce(max(p.featuredOrder), 0) from BlogPost p where p.featured = true")
     int maxFeaturedOrder();
+
+    Page<BlogPost> findByStatusAndOrganizerProfileIdAndDeletedAtIsNullAndPublishedRevisionIdIsNotNullOrderByPublishedAtDescIdDesc(
+            PostStatus status, String organizerProfileId, Pageable pageable);
+
+    @Query("SELECT p FROM BlogPost p WHERE p.status = :status AND p.deletedAt IS NULL "
+            + "AND p.publishedRevisionId IS NOT NULL "
+            + "AND (p.organizerProfileId = :profileId OR (p.organizerProfileId IS NULL AND p.organizerId = :legacyUserId)) "
+            + "ORDER BY p.publishedAt DESC, p.id DESC")
+    Page<BlogPost> findPublishedForUnambiguousOrganizer(
+            @Param("status") PostStatus status,
+            @Param("profileId") String profileId,
+            @Param("legacyUserId") String legacyUserId,
+            Pageable pageable);
 }

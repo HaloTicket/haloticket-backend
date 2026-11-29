@@ -94,6 +94,12 @@ public class Event {
     )
     private List<EventOrganizer> organizers;
 
+    @Column(name = "primary_organizer_id")
+    private String primaryOrganizerId;
+
+    @Column(name = "created_by")
+    private String createdBy;
+
     @OneToMany(mappedBy = "event", cascade = CascadeType.ALL, fetch = FetchType.LAZY)
     private List<StaffAssignment> staffAssignments;
 

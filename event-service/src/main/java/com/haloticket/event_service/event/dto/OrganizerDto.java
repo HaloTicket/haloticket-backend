@@ -13,7 +13,11 @@ import lombok.NoArgsConstructor;
 public class OrganizerDto {
     private String id;
     private String userId;
+    private String slug;
     private String name;
     private String avatar;
+    private String coverImage;
     private String description;
+    private String verificationStatus;
+    private Integer joinedYear;
 }

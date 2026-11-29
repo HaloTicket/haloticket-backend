@@ -56,6 +56,7 @@ public class EventResponse {
     private String taxName;
     private String taxAddress;
     private String taxCode;
+    private String primaryOrganizerId;
     private OrganizerDto organizer;
     private List<EventMemberResponse> staffAssignments;
     private TicketsSyncDto ticketsSync;

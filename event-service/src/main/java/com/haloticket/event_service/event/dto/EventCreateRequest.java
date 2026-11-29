@@ -25,6 +25,7 @@ public class EventCreateRequest {
     private List<String> galleryImages; // danh sách URL ảnh trong thư viện của sự kiện
 
     // thông tin nhà tổ chức
+    private String organizerId;
     private String userId;
     private String organizerName;
     private String organizerInfo;
