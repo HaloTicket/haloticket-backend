@@ -45,6 +45,9 @@ public interface TicketRepository extends JpaRepository<Ticket, String> {
 
     /** Các vé của một booking. */
     List<Ticket> findByBookingId(String bookingId);
+
+    /** Các vé của một người dùng trong một sự kiện. */
+    List<Ticket> findByEventIdAndOwnerId(String eventId, String ownerId);
     
     /** Tìm vé theo khóa phát hành idempotent {@code bookingId:typeId:số thứ tự}. */
     Optional<Ticket> findByIssueKey(String issueKey);

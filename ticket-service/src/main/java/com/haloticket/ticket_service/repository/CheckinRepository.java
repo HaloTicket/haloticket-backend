@@ -42,4 +42,27 @@ public interface CheckinRepository extends JpaRepository<Checkin, String> {
             countQuery = "SELECT COUNT(c) FROM Checkin c JOIN c.ticket t JOIN t.ticketType tt WHERE c.eventId = :eventId "
             + "AND (:showtimeId = '' OR COALESCE(t.showtimeId, tt.showtimeId) = :showtimeId)")
     Page<Checkin> pageByEvent(@Param("eventId") String eventId, @Param("showtimeId") String showtimeId, Pageable pageable);
+
+    /** Các lượt check-in hợp lệ của một người dùng tại một sự kiện (xác minh chủ vé tại thời điểm tham dự). */
+    @EntityGraph(attributePaths = {"ticket", "ticket.ticketType"})
+    @Query("SELECT c FROM Checkin c JOIN c.ticket t WHERE c.eventId = :eventId "
+            + "AND c.status = com.haloticket.ticket_service.enums.CheckInStatus.VALID "
+            + "AND t.status = com.haloticket.ticket_service.enums.TicketStatus.USED "
+            + "AND (c.checkedInUserId = :userId OR (c.checkedInUserId IS NULL AND t.ownerId = :userId)) "
+            + "ORDER BY c.checkedInAt ASC")
+    List<Checkin> findValidAttendanceForEventAndUser(@Param("eventId") String eventId, @Param("userId") String userId);
+
+    /** Toàn bộ bản ghi check-in gắn với người dùng tại một sự kiện (kể cả vé bị vô hiệu hóa sau đó). */
+    @EntityGraph(attributePaths = {"ticket", "ticket.ticketType"})
+    @Query("SELECT c FROM Checkin c JOIN c.ticket t WHERE c.eventId = :eventId "
+            + "AND (c.checkedInUserId = :userId OR (c.checkedInUserId IS NULL AND t.ownerId = :userId))")
+    List<Checkin> findAllByEventAndUser(@Param("eventId") String eventId, @Param("userId") String userId);
+
+    /** Các lượt check-in hợp lệ trên toàn bộ sự kiện của một người dùng. */
+    @EntityGraph(attributePaths = {"ticket", "ticket.ticketType"})
+    @Query("SELECT c FROM Checkin c JOIN c.ticket t WHERE c.status = com.haloticket.ticket_service.enums.CheckInStatus.VALID "
+            + "AND t.status = com.haloticket.ticket_service.enums.TicketStatus.USED "
+            + "AND (c.checkedInUserId = :userId OR (c.checkedInUserId IS NULL AND t.ownerId = :userId)) "
+            + "ORDER BY c.checkedInAt DESC")
+    List<Checkin> findValidAttendanceForUser(@Param("userId") String userId);
 }
