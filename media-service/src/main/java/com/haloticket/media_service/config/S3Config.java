@@ -9,6 +9,8 @@ import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.S3ClientBuilder;
+import software.amazon.awssdk.services.s3.S3Configuration;
+import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 
 import java.net.URI;
 import java.nio.file.Files;
@@ -98,6 +100,29 @@ public class S3Config {
 
         if (endpoint != null && !endpoint.trim().isEmpty()) {
             builder.endpointOverride(URI.create(endpoint));
+        }
+
+        return builder.build();
+    }
+
+    /**
+     * Tạo {@code S3Presigner} dùng chung thông tin xác thực, vùng và endpoint tùy chỉnh để sinh URL PUT ký sẵn.
+     */
+    @Bean
+    public S3Presigner s3Presigner() {
+        String keyId = System.getProperty("AWS_ACCESS_KEY_ID", accessKeyId);
+        String secretKey = System.getProperty("AWS_SECRET_ACCESS_KEY", secretAccessKey);
+        String reg = System.getProperty("AWS_REGION", region);
+
+        S3Presigner.Builder builder = S3Presigner.builder()
+                .region(Region.of(reg))
+                .credentialsProvider(StaticCredentialsProvider.create(
+                        AwsBasicCredentials.create(keyId, secretKey)
+                ));
+
+        if (endpoint != null && !endpoint.trim().isEmpty()) {
+            builder.endpointOverride(URI.create(endpoint));
+            builder.serviceConfiguration(S3Configuration.builder().pathStyleAccessEnabled(true).build());
         }
 
         return builder.build();
