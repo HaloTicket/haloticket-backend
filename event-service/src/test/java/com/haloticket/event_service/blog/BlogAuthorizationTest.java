@@ -49,6 +49,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * Ma trận phân quyền Blog: kiểm tra định danh canonical qua user-service, điều kiện BTC hợp lệ,
  * phạm vi sự kiện BLOG_MANAGE cho thành viên nhiều vai trò và ranh giới Admin vs Organizer.
  */
+@org.springframework.test.context.ActiveProfiles("h2test")
 @SpringBootTest(properties = {
         "spring.datasource.url=jdbc:h2:mem:blogauthz;MODE=PostgreSQL;DB_CLOSE_DELAY=-1",
         "spring.datasource.driver-class-name=org.h2.Driver",
@@ -61,6 +62,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "spring.cloud.discovery.enabled=false",
         "blog.seed-default-categories=false",
         "blog.cache.enabled=false",
+        "interaction.mongo.initialize=false",
         "blog.notification.outbox-poll-ms=600000",
         "spring.kafka.bootstrap-servers=127.0.0.1:1",
         "spring.kafka.listener.auto-startup=false",

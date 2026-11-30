@@ -70,6 +70,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * quản lý nhiều Ban tổ chức, phân quyền độc lập cấp BTC vs cấp sự kiện,
  * thu hồi thành viên, chống xung đột lợi ích và gắn khóa BTC chính khi tạo/sửa sự kiện.
  */
+@org.springframework.test.context.ActiveProfiles("h2test")
 @SpringBootTest(properties = {
         "spring.datasource.url=jdbc:h2:mem:orgfoundation;MODE=PostgreSQL;DB_CLOSE_DELAY=-1",
         "spring.datasource.driver-class-name=org.h2.Driver",
@@ -82,6 +83,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "spring.cloud.discovery.enabled=false",
         "blog.seed-default-categories=false",
         "blog.cache.enabled=false",
+        "interaction.mongo.initialize=false",
         "blog.notification.outbox-poll-ms=600000",
         "spring.kafka.bootstrap-servers=127.0.0.1:1",
         "spring.kafka.listener.auto-startup=false",
