@@ -3,6 +3,8 @@ package com.haloticket.event_service.blog.service;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.haloticket.event_service.blog.entity.BlogNotificationOutbox;
 import com.haloticket.event_service.blog.repository.BlogNotificationOutboxRepository;
+import com.haloticket.event_service.organizer.authz.OrganizerAccessService;
+import com.haloticket.event_service.shared.client.UserInternalServiceClient;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -29,6 +31,8 @@ public class BlogNotificationOutboxPublisher {
     private final BlogNotificationOutboxRepository repository;
     private final KafkaTemplate<String, Object> kafka;
     private final ObjectMapper mapper;
+    private final UserInternalServiceClient users;
+    private final OrganizerAccessService organizers;
 
     @Value("${blog.notification.kafka-topic:" + DEFAULT_TOPIC + "}")
     private String topic = DEFAULT_TOPIC;
@@ -42,7 +46,16 @@ public class BlogNotificationOutboxPublisher {
         int publishedCount = 0;
         for (BlogNotificationOutbox item : repository.lockDue(Instant.now(), PageRequest.of(0, Math.max(1, batchSize)))) {
             try {
-                kafka.send(topic, item.getPostId(), mapper.readTree(item.getPayload())).get(10, TimeUnit.SECONDS);
+                if ("ORGANIZER_ROLE".equals(item.getDeliveryChannel())) {
+                    String userId = item.getPostId();
+                    if (!organizers.activeOrganizerIdsForUser(userId).isEmpty()) {
+                        users.addRoleToUser(userId, "ORGANIZER");
+                    }
+                } else {
+                    boolean direct = "DIRECT".equals(item.getDeliveryChannel());
+                    kafka.send(direct ? "haloticket.direct.notification.v1" : topic, item.getPostId(),
+                            direct ? item.getPayload() : mapper.readTree(item.getPayload())).get(10, TimeUnit.SECONDS);
+                }
                 item.setStatus(BlogNotificationOutbox.STATUS_PUBLISHED);
                 item.setPublishedAt(Instant.now());
                 publishedCount++;

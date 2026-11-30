@@ -24,11 +24,9 @@ public class OrganizerManagementController {
     }
 
     @PostMapping
-    public ResponseEntity<MyOrganizationItem> createOrganization(
-            @RequestHeader("Authorization") String authorization,
-            @RequestBody OrganizationCreateRequest request) {
-        return ResponseEntity.status(HttpStatus.CREATED)
-                .body(organizerService.createOrganization(authorization, request));
+    public ResponseEntity<Void> rejectStandaloneOrganizationCreation() {
+        return ResponseEntity.status(HttpStatus.METHOD_NOT_ALLOWED)
+                .allow(org.springframework.http.HttpMethod.GET).build();
     }
 
     @GetMapping("/{organizerId}")
@@ -54,12 +52,49 @@ public class OrganizerManagementController {
     }
 
     @PostMapping("/{organizerId}/members")
-    public ResponseEntity<MemberItem> addMember(
+    public ResponseEntity<InvitationItem> addMember(
             @PathVariable String organizerId,
             @RequestHeader("Authorization") String authorization,
             @RequestBody MemberAddRequest request) {
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(organizerService.addMember(organizerId, authorization, request));
+    }
+
+    @GetMapping("/{organizerId}/invitations")
+    public List<InvitationItem> listInvitations(@PathVariable String organizerId, @RequestHeader("Authorization") String authorization) {
+        return organizerService.listInvitations(organizerId, authorization);
+    }
+
+    @GetMapping("/{organizerId}/invitations/{inviteId}")
+    public InvitationItem invitation(@PathVariable String organizerId, @PathVariable String inviteId,
+                                     @RequestHeader("Authorization") String authorization) {
+        return organizerService.viewInvitation(organizerId, inviteId, authorization);
+    }
+
+    @PostMapping("/{organizerId}/invitations/{inviteId}/respond")
+    public InvitationItem respond(@PathVariable String organizerId, @PathVariable String inviteId, @RequestParam boolean accept,
+                                   @RequestHeader("Authorization") String authorization) {
+        return organizerService.respondToInvitation(organizerId, inviteId, authorization, accept);
+    }
+
+    @PostMapping("/{organizerId}/invitations/{inviteId}/manage")
+    public InvitationItem manage(@PathVariable String organizerId, @PathVariable String inviteId, @RequestParam boolean resend,
+                                  @RequestHeader("Authorization") String authorization) {
+        return organizerService.manageInvitation(organizerId, inviteId, authorization, resend);
+    }
+
+    @GetMapping("/{organizerId}/members/{memberId}/assignments")
+    public List<EventAssignmentItem> listAssignments(@PathVariable String organizerId, @PathVariable String memberId,
+                                                     @RequestHeader("Authorization") String authorization) {
+        return organizerService.listAssignments(organizerId, memberId, authorization);
+    }
+
+    @PutMapping("/{organizerId}/members/{memberId}/assignments/{eventId}")
+    public ResponseEntity<Void> changeAssignment(@PathVariable String organizerId, @PathVariable String memberId,
+                                                  @PathVariable String eventId, @RequestBody EventAssignmentRequest request,
+                                                  @RequestHeader("Authorization") String authorization) {
+        organizerService.setAssignment(organizerId, memberId, eventId, authorization, request.role());
+        return ResponseEntity.noContent().build();
     }
 
     @PatchMapping("/{organizerId}/members/{memberId}")

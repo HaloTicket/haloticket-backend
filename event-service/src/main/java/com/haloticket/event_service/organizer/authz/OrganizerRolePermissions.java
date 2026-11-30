@@ -26,11 +26,7 @@ public final class OrganizerRolePermissions {
                 QUESTION_READ,
                 QUESTION_REPLY
         ));
-        TABLE.put(OrganizerMemberRole.STAFF, EnumSet.of(
-                ORGANIZER_READ,
-                REVIEW_READ,
-                QUESTION_READ
-        ));
+        TABLE.put(OrganizerMemberRole.STAFF, EnumSet.of(ORGANIZER_READ));
     }
 
     private OrganizerRolePermissions() {}

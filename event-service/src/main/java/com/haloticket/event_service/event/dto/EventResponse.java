@@ -57,7 +57,20 @@ public class EventResponse {
     private String taxAddress;
     private String taxCode;
     private String primaryOrganizerId;
+    private Boolean registerNewOrganizer;
+    private String organizerName;
+    private String organizerInfo;
+    private String organizerLogo;
+    private String organizerContact;
+    private String organizerApplicantId;
+    private String clientDraftKey;
+    private Boolean draftPayoutSynced;
     private OrganizerDto organizer;
     private List<EventMemberResponse> staffAssignments;
+    private List<String> managementPermissions;
+    private List<ModerationDecision> moderationHistory;
+
+    public record ModerationDecision(String action, String fromStatus, String actor, String decidedAt,
+                                     String reason, String notes) {}
     private TicketsSyncDto ticketsSync;
 }

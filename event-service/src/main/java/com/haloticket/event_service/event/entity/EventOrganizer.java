@@ -27,6 +27,9 @@ public class EventOrganizer {
 
     private String name;
 
+    @Column(name = "registration_name_key", length = 160, unique = true)
+    private String registrationNameKey;
+
     @Column(name = "profile_kind", length = 16)
     private String profileKind;
 

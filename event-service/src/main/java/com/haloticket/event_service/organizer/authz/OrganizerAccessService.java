@@ -106,6 +106,13 @@ public class OrganizerAccessService {
                 .toList();
     }
 
+    @Transactional(readOnly = true)
+    public Set<String> permittedOrganizerIds(String userId, OrganizerPermission permission) {
+        return activeOrganizerIdsForUser(userId).stream()
+                .filter(id -> forUser(userId, id, false).has(permission))
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+    }
+
     /**
      * Hợp các eventId người dùng có quyền tương tác thông qua:
      * (1) StaffAssignment ACTIVE mang {@code eventPermission}, hoặc
@@ -122,7 +129,7 @@ public class OrganizerAccessService {
         List<StaffAssignment> activeAssignments = staffAssignmentRepository.findByUserIdAndStatus(
                 userId, StaffAssignmentStatus.ACTIVE);
         for (StaffAssignment sa : activeAssignments) {
-            if (sa.getEvent() != null && RolePermissions.of(sa.getRole()).contains(eventPermission)) {
+            if (validAssignment(userId, sa, sa.getEvent(), eventPermission)) {
                 result.add(sa.getEvent().getId());
             }
         }
@@ -152,12 +159,11 @@ public class OrganizerAccessService {
         if (platformAdmin) {
             return true;
         }
-        if (userId == null || userId.isBlank() || event == null) {
+        if (userId == null || userId.isBlank() || event == null || event.getDraftDeletedAt() != null) {
             return false;
         }
         Optional<StaffAssignment> sa = staffAssignmentRepository.findByEventIdAndUserId(event.getId(), userId);
-        if (sa.isPresent() && sa.get().getStatus() == StaffAssignmentStatus.ACTIVE
-                && RolePermissions.of(sa.get().getRole()).contains(eventPermission)) {
+        if (sa.filter(assignment -> validAssignment(userId, assignment, event, eventPermission)).isPresent()) {
             return true;
         }
         String primaryOrgId = resolvePrimaryOrganizerId(event);
@@ -211,6 +217,15 @@ public class OrganizerAccessService {
             }
         }
         return false;
+    }
+
+    private boolean validAssignment(String userId, StaffAssignment assignment, Event event, Permission permission) {
+        if (event == null || event.getDraftDeletedAt() != null
+                || assignment.getStatus() != StaffAssignmentStatus.ACTIVE
+                || !RolePermissions.of(assignment.getRole()).contains(permission)) return false;
+        String scope = assignment.getOrganizerScopeId();
+        return scope == null || (scope.equals(resolvePrimaryOrganizerId(event))
+                && forUser(userId, scope, false).role() != null);
     }
 
     /** Xác định ID Ban tổ chức chính của sự kiện (ưu tiên {@code primaryOrganizerId}, dự phòng khi chỉ có đúng 1 liên kết). */

@@ -12,8 +12,12 @@ import com.haloticket.event_service.event.model.EventOrganizerStatus;
 import com.haloticket.event_service.event.repository.EventOrganizerRepository;
 import com.haloticket.event_service.event.repository.EventRepository;
 import com.haloticket.event_service.event.service.EventResponseMapper;
-import com.haloticket.event_service.member.dto.EventMemberInviteRequest;
+import com.haloticket.event_service.event.service.EventNotificationSupport;
+import com.haloticket.event_service.member.entity.StaffAssignment;
+import com.haloticket.event_service.member.model.StaffAssignmentStatus;
 import com.haloticket.event_service.member.model.StaffRole;
+import com.haloticket.event_service.member.repository.StaffAssignmentRepository;
+import com.haloticket.event_service.shared.client.NotificationAdminDirectoryClient;
 import com.haloticket.event_service.organizer.authz.OrganizerAccess;
 import com.haloticket.event_service.organizer.authz.OrganizerAccessService;
 import com.haloticket.event_service.organizer.authz.OrganizerPermission;
@@ -26,10 +30,7 @@ import com.haloticket.event_service.organizer.model.OrganizerVerificationStatus;
 import com.haloticket.event_service.organizer.repository.OrganizerMemberRepository;
 import com.haloticket.event_service.shared.authz.CallerIds;
 import com.haloticket.event_service.shared.client.InternalUserResponse;
-import com.haloticket.event_service.shared.client.OrganizerEligibilityResponse;
 import com.haloticket.event_service.shared.client.UserInternalServiceClient;
-import com.haloticket.event_service.shared.client.UserInviteResponse;
-import com.haloticket.event_service.shared.client.UserServiceClient;
 import feign.FeignException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
@@ -54,12 +55,13 @@ public class OrganizerService {
 
     private final EventOrganizerRepository organizerRepository;
     private final OrganizerMemberRepository memberRepository;
+    private final StaffAssignmentRepository assignmentRepository;
     private final EventRepository eventRepository;
     private final EventResponseMapper eventResponseMapper;
     private final OrganizerAccessService organizerAccessService;
-    private final OrganizerSlugger slugger;
     private final CallerIds callers;
-    private final UserServiceClient userServiceClient;
+    private final NotificationAdminDirectoryClient recipientDirectory;
+    private final EventNotificationSupport notifications;
     private final UserInternalServiceClient userInternalServiceClient;
     private final BlogPostRepository blogPostRepository;
     private final BlogAssembler blogAssembler;
@@ -127,7 +129,7 @@ public class OrganizerService {
                 ? List.of()
                 : filtered.subList(fromIndex, Math.min(fromIndex + safeSize, filtered.size()))
                         .stream()
-                        .map(eventResponseMapper::toEventResponse)
+                        .map(eventResponseMapper::toEventSummary)
                         .toList();
 
         return new PublicEventsPage(items, safePage, safeSize, totalItems, totalPages);
@@ -177,48 +179,10 @@ public class OrganizerService {
                     Set<String> permissions = OrganizerRolePermissions.of(m.getRole()).stream()
                             .map(Enum::name)
                             .collect(Collectors.toCollection(LinkedHashSet::new));
-                    return toMyOrganizationItem(org, m.getRole().name(), permissions);
+                    return toMyOrganizationItem(org, userId, m.getRole().name(), permissions);
                 })
                 .sorted(Comparator.comparing(MyOrganizationItem::createdAt, Comparator.nullsLast(Comparator.reverseOrder())))
                 .toList();
-    }
-
-    @Transactional
-    public MyOrganizationItem createOrganization(String authorization, OrganizationCreateRequest request) {
-        OrganizerEligibilityResponse eligibility = requireEligibleOrganizer(authorization);
-        String userId = eligibility.userId();
-        if (request == null || request.name() == null || request.name().trim().isEmpty()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "INVALID_ORGANIZER_NAME");
-        }
-        String cleanName = request.name().trim();
-        EventOrganizer organizer = EventOrganizer.builder()
-                .userId(userId)
-                .name(cleanName)
-                .profileKind(profileKind(request.profileKind()))
-                .slug(slugger.uniqueSlug(cleanName))
-                .avatarUrl(trimToNull(request.logo()))
-                .coverImage(trimToNull(request.coverImage()))
-                .description(trimToNull(request.description()))
-                .contactInformation(trimToNull(request.contactInformation()))
-                .verificationStatus(OrganizerVerificationStatus.UNVERIFIED)
-                .status(EventOrganizerStatus.ACTIVE)
-                .build();
-        organizer = organizerRepository.save(organizer);
-
-        OrganizerMember ownerMember = OrganizerMember.builder()
-                .organizerId(organizer.getId())
-                .userId(userId)
-                .role(OrganizerMemberRole.OWNER)
-                .membershipStatus(OrganizerMembershipStatus.ACTIVE)
-                .invitedBy(userId)
-                .joinedAt(LocalDateTime.now())
-                .build();
-        memberRepository.save(ownerMember);
-
-        Set<String> permissions = OrganizerRolePermissions.of(OrganizerMemberRole.OWNER).stream()
-                .map(Enum::name)
-                .collect(Collectors.toCollection(LinkedHashSet::new));
-        return toMyOrganizationItem(organizer, OrganizerMemberRole.OWNER.name(), permissions);
     }
 
     @Transactional(readOnly = true)
@@ -228,7 +192,7 @@ public class OrganizerService {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "ORGANIZER_NOT_FOUND"));
         String role = access.role() != null ? access.role().name() : (access.platformAdmin() ? "PLATFORM_ADMIN" : null);
         Set<String> perms = access.permissions().stream().map(Enum::name).collect(Collectors.toCollection(LinkedHashSet::new));
-        return toMyOrganizationItem(org, role, perms);
+        return toMyOrganizationItem(org, access.userId(), role, perms);
     }
 
     @Transactional
@@ -238,10 +202,9 @@ public class OrganizerService {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "ORGANIZER_NOT_FOUND"));
         if (request != null) {
             if (request.name() != null) {
-                if (request.name().trim().isEmpty()) {
-                    throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "INVALID_ORGANIZER_NAME");
+                if (!request.name().strip().equals(org.getName())) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "ORGANIZER_IDENTITY_REVIEW_REQUIRED");
                 }
-                org.setName(request.name().trim());
             }
             if (request.description() != null) {
                 org.setDescription(trimToNull(request.description()));
@@ -255,70 +218,184 @@ public class OrganizerService {
             if (request.contactInformation() != null) {
                 org.setContactInformation(trimToNull(request.contactInformation()));
             }
-            if (request.profileKind() != null) {
-                org.setProfileKind(profileKind(request.profileKind()));
+            if (request.profileKind() != null && !profileKind(request.profileKind()).equals(org.publicProfileKind())) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "ORGANIZER_IDENTITY_REVIEW_REQUIRED");
             }
         }
         org = organizerRepository.save(org);
         String role = access.role() != null ? access.role().name() : (access.platformAdmin() ? "PLATFORM_ADMIN" : null);
         Set<String> perms = access.permissions().stream().map(Enum::name).collect(Collectors.toCollection(LinkedHashSet::new));
-        return toMyOrganizationItem(org, role, perms);
+        return toMyOrganizationItem(org, access.userId(), role, perms);
     }
 
     @Transactional(readOnly = true)
     public List<MemberItem> listMembers(String organizerId, String authorization) {
-        organizerAccessService.require(organizerId, OrganizerPermission.ORGANIZER_READ, authorization);
+        organizerAccessService.require(organizerId, OrganizerPermission.ORGANIZER_MEMBER_MANAGE, authorization);
         List<OrganizerMember> members = memberRepository.findByOrganizerIdOrderByCreatedAtAsc(organizerId);
-        return members.stream().map(this::toMemberItem).toList();
+        return members.stream().filter(member -> member.getMembershipStatus() != OrganizerMembershipStatus.INVITED
+                && (member.getInvitationSentAt() == null || member.getJoinedAt() != null))
+                .map(this::toMemberItem).toList();
     }
 
     @Transactional
-    public MemberItem addMember(String organizerId, String authorization, MemberAddRequest request) {
+    public InvitationItem addMember(String organizerId, String authorization, MemberAddRequest request) {
+        EventOrganizer organizer = lockOrganization(organizerId);
         OrganizerAccess access = organizerAccessService.require(organizerId, OrganizerPermission.ORGANIZER_MEMBER_MANAGE, authorization);
-        if (request == null) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "INVALID_MEMBER_REQUEST");
+        String email = request == null || request.email() == null ? "" : request.email().strip().toLowerCase(Locale.ROOT);
+        if (email.length() > 254 || !email.matches("[^@\\s]+@[^@\\s]+[.][^@\\s]+")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "ORGANIZER_INVITATION_EMAIL_INVALID");
         }
         OrganizerMemberRole role = parseRole(request.role(), OrganizerMemberRole.STAFF);
-        if (role == OrganizerMemberRole.OWNER && !access.platformAdmin() && access.role() != OrganizerMemberRole.OWNER) {
+        if (role == OrganizerMemberRole.OWNER || (!access.platformAdmin() && access.role() != OrganizerMemberRole.OWNER
+                && role != OrganizerMemberRole.STAFF && role != OrganizerMemberRole.MANAGER)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "ORGANIZER_ACCESS_DENIED");
         }
-
-        String targetUserId = resolveTargetUserId(request);
-        Optional<OrganizerMember> existingOpt = memberRepository.findByOrganizerIdAndUserId(organizerId, targetUserId);
-        OrganizerMember saved;
-        if (existingOpt.isPresent()) {
-            OrganizerMember existing = existingOpt.get();
-            if (existing.getMembershipStatus() == OrganizerMembershipStatus.ACTIVE) {
-                throw new ResponseStatusException(HttpStatus.CONFLICT, "ORGANIZER_MEMBER_ALREADY_EXISTS");
-            }
-            existing.setRole(role);
-            existing.setMembershipStatus(OrganizerMembershipStatus.ACTIVE);
-            existing.setInvitedBy(access.userId());
-            if (existing.getJoinedAt() == null) {
-                existing.setJoinedAt(LocalDateTime.now());
-            }
-            saved = memberRepository.save(existing);
-        } else {
-            OrganizerMember created = OrganizerMember.builder()
-                    .organizerId(organizerId)
-                    .userId(targetUserId)
-                    .role(role)
-                    .membershipStatus(OrganizerMembershipStatus.ACTIVE)
-                    .invitedBy(access.userId())
-                    .joinedAt(LocalDateTime.now())
-                    .build();
-            saved = memberRepository.save(created);
+        String userId;
+        try {
+            userId = recipientDirectory.resolve(email).userId();
+        } catch (FeignException.NotFound missing) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "ORGANIZER_INVITEE_MUST_REGISTER");
         }
-        return toMemberItem(saved);
+        OrganizerMember member = memberRepository.findByOrganizerIdAndUserId(organizerId, userId)
+                .orElseGet(() -> OrganizerMember.builder().organizerId(organizerId).userId(userId).build());
+        if (member.getMembershipStatus() == OrganizerMembershipStatus.ACTIVE || "PENDING".equals(invitationStatus(member))) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "ORGANIZER_MEMBER_ALREADY_EXISTS");
+        }
+        member.setRole(role);
+        member.setInvitationEmail(email);
+        member.setInvitationMessage(request.message() == null || request.message().length() > 500 ? null : request.message().strip());
+        member.setInvitedBy(access.userId());
+        sendInvitation(organizer, member);
+        return toInvitation(organizer, member);
+    }
+
+    @Transactional(readOnly = true)
+    public List<InvitationItem> listInvitations(String organizerId, String authorization) {
+        organizerAccessService.require(organizerId, OrganizerPermission.ORGANIZER_MEMBER_MANAGE, authorization);
+        EventOrganizer organizer = resolveActiveOrganizer(organizerId);
+        return memberRepository.findByOrganizerIdOrderByCreatedAtAsc(organizerId).stream()
+                .filter(member -> member.getInvitationId() != null)
+                .map(member -> toInvitation(organizer, member)).toList();
+    }
+
+    @Transactional(readOnly = true)
+    public InvitationItem viewInvitation(String organizerId, String inviteId, String authorization) {
+        EventOrganizer organizer = resolveActiveOrganizer(organizerId);
+        return toInvitation(organizer, requireRecipient(organizerId, inviteId, authorization));
+    }
+
+    @Transactional
+    public InvitationItem respondToInvitation(String organizerId, String inviteId, String authorization, boolean accept) {
+        EventOrganizer organizer = lockOrganization(organizerId);
+        OrganizerMember member = requireRecipient(organizerId, inviteId, authorization);
+        String result = accept ? "ACCEPTED" : "DECLINED";
+        if (result.equals(invitationStatus(member))) return toInvitation(organizer, member);
+        if (!"PENDING".equals(invitationStatus(member))) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "ORGANIZER_INVITATION_NOT_PENDING");
+        }
+        member.setInvitationStatus(result);
+        member.setMembershipStatus(accept ? OrganizerMembershipStatus.ACTIVE : OrganizerMembershipStatus.REVOKED);
+        member.setJoinedAt(accept ? LocalDateTime.now() : null);
+        memberRepository.save(member);
+        if (accept) notifications.enqueueOrganizerRoleGrant(member.getUserId());
+        notifyMember(member.getInvitedBy(), "ORGANIZER_INVITATION_" + result,
+                accept ? "Lời mời được chấp nhận" : "Lời mời bị từ chối",
+                member.getInvitationEmail() + (accept ? " đã tham gia " : " đã từ chối tham gia ") + organizer.getName() + ".",
+                "/organizer/organizations/" + organizerId + "/members");
+        return toInvitation(organizer, member);
+    }
+
+    @Transactional
+    public InvitationItem manageInvitation(String organizerId, String inviteId, String authorization, boolean resend) {
+        EventOrganizer organizer = lockOrganization(organizerId);
+        OrganizerAccess access = organizerAccessService.require(organizerId, OrganizerPermission.ORGANIZER_MEMBER_MANAGE, authorization);
+        OrganizerMember member = requireInvitation(organizerId, inviteId);
+        requireMemberManager(access, member);
+        String status = invitationStatus(member);
+        if (resend && ("PENDING".equals(status) || "EXPIRED".equals(status))) {
+            if ("PENDING".equals(status) && member.getInvitationSentAt().isAfter(LocalDateTime.now().minusMinutes(5))) {
+                throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "ORGANIZER_INVITATION_RESEND_LIMIT");
+            }
+            member.setInvitedBy(access.userId());
+            sendInvitation(organizer, member);
+        } else if (!resend && "PENDING".equals(status)) {
+            member.setInvitationStatus("CANCELLED");
+            member.setMembershipStatus(OrganizerMembershipStatus.REVOKED);
+            memberRepository.save(member);
+        } else {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "ORGANIZER_INVITATION_NOT_PENDING");
+        }
+        return toInvitation(organizer, member);
+    }
+
+    private EventOrganizer lockOrganization(String organizerId) {
+        return organizerRepository.findByIdForUpdate(organizerId)
+                .filter(org -> org.getStatus() != EventOrganizerStatus.REVOKED)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "ORGANIZER_NOT_FOUND"));
+    }
+
+    private OrganizerMember requireInvitation(String organizerId, String inviteId) {
+        return memberRepository.findByOrganizerIdAndInvitationId(organizerId, inviteId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "ORGANIZER_INVITATION_NOT_FOUND"));
+    }
+
+    private OrganizerMember requireRecipient(String organizerId, String inviteId, String authorization) {
+        OrganizerMember member = requireInvitation(organizerId, inviteId);
+        if (!member.getUserId().equals(callers.userId(authorization))) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "ORGANIZER_INVITATION_NOT_FOUND");
+        }
+        return member;
+    }
+
+    private void sendInvitation(EventOrganizer organizer, OrganizerMember member) {
+        LocalDateTime now = LocalDateTime.now();
+        member.setInvitationId(UUID.randomUUID().toString());
+        member.setInvitationSentAt(now);
+        member.setInvitationExpiresAt(now.plusDays(7));
+        member.setInvitationStatus("PENDING");
+        member.setMembershipStatus(OrganizerMembershipStatus.INVITED);
+        memberRepository.save(member);
+        notifyMember(member.getUserId(), "ORGANIZER_INVITATION_RECEIVED", "Bạn có lời mời tham gia Ban tổ chức",
+                "Bạn được mời tham gia " + organizer.getName() + " với vai trò " + member.getRole() + ".",
+                "/organizer/organizations/" + organizer.getId() + "/invitations/" + member.getInvitationId());
+    }
+
+    private static String invitationStatus(OrganizerMember member) {
+        if ("PENDING".equals(member.getInvitationStatus()) && member.getInvitationExpiresAt() != null
+                && !member.getInvitationExpiresAt().isAfter(LocalDateTime.now())) return "EXPIRED";
+        return member.getInvitationStatus();
+    }
+
+    private InvitationItem toInvitation(EventOrganizer organizer, OrganizerMember member) {
+        return new InvitationItem(member.getInvitationId(), organizer.getId(), organizer.getName(), member.getInvitationEmail(),
+                member.getRole().name(), member.getInvitedBy(), toUtc(member.getInvitationSentAt()),
+                toUtc(member.getInvitationExpiresAt()), invitationStatus(member), member.getInvitationMessage());
+    }
+
+    private void notifyMember(String recipient, String type, String title, String message, String url) {
+        notifications.publish(recipient, type, title, message, Map.of("targetUrl", url, "deepLink", url));
+    }
+
+    private static void requireMemberManager(OrganizerAccess access, OrganizerMember member) {
+        if (!access.platformAdmin() && access.role() != OrganizerMemberRole.OWNER
+                && (member.getRole() == OrganizerMemberRole.OWNER || member.getRole() == OrganizerMemberRole.ADMIN
+                    || member.getUserId().equals(access.userId()))) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "ORGANIZER_ACCESS_DENIED");
+        }
     }
 
     @Transactional
     public MemberItem updateMember(String organizerId, String memberId, String authorization, MemberUpdateRequest request) {
+        lockOrganization(organizerId);
         OrganizerAccess access = organizerAccessService.require(organizerId, OrganizerPermission.ORGANIZER_MEMBER_MANAGE, authorization);
         OrganizerMember member = memberRepository.findById(memberId)
                 .filter(m -> organizerId.equals(m.getOrganizerId()))
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "ORGANIZER_MEMBER_NOT_FOUND"));
 
+        requireMemberManager(access, member);
+        if (member.getMembershipStatus() == OrganizerMembershipStatus.INVITED) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "ORGANIZER_INVITATION_NOT_ACCEPTED");
+        }
         if (request == null) {
             return toMemberItem(member);
         }
@@ -330,8 +407,10 @@ public class OrganizerService {
                 ? parseStatus(request.membershipStatus())
                 : member.getMembershipStatus();
 
-        if (nextRole == OrganizerMemberRole.OWNER && member.getRole() != OrganizerMemberRole.OWNER
-                && !access.platformAdmin() && access.role() != OrganizerMemberRole.OWNER) {
+        if ((!access.platformAdmin() && access.role() != OrganizerMemberRole.OWNER
+                && (nextRole == OrganizerMemberRole.OWNER || nextRole == OrganizerMemberRole.ADMIN))
+                || (nextStatus == OrganizerMembershipStatus.ACTIVE && member.getMembershipStatus() == OrganizerMembershipStatus.REVOKED)
+                || nextStatus == OrganizerMembershipStatus.INVITED) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "ORGANIZER_ACCESS_DENIED");
         }
 
@@ -347,8 +426,12 @@ public class OrganizerService {
             }
         }
 
+        boolean changed = member.getRole() != nextRole || member.getMembershipStatus() != nextStatus;
         member.setRole(nextRole);
         member.setMembershipStatus(nextStatus);
+        if (nextStatus != OrganizerMembershipStatus.ACTIVE) revokeAssignments(organizerId, member.getUserId());
+        if (changed) notifyMember(member.getUserId(), "ORGANIZER_MEMBER_CHANGED", "Quyền Ban tổ chức đã thay đổi",
+                "Vai trò hoặc trạng thái thành viên của bạn đã thay đổi.", "/organizer/my-events");
         if (nextStatus == OrganizerMembershipStatus.ACTIVE && member.getJoinedAt() == null) {
             member.setJoinedAt(LocalDateTime.now());
         }
@@ -357,11 +440,16 @@ public class OrganizerService {
 
     @Transactional
     public void revokeMember(String organizerId, String memberId, String authorization) {
-        organizerAccessService.require(organizerId, OrganizerPermission.ORGANIZER_MEMBER_MANAGE, authorization);
+        lockOrganization(organizerId);
+        OrganizerAccess access = organizerAccessService.require(organizerId, OrganizerPermission.ORGANIZER_MEMBER_MANAGE, authorization);
         OrganizerMember member = memberRepository.findById(memberId)
                 .filter(m -> organizerId.equals(m.getOrganizerId()))
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "ORGANIZER_MEMBER_NOT_FOUND"));
 
+        requireMemberManager(access, member);
+        if (member.getMembershipStatus() == OrganizerMembershipStatus.INVITED) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "ORGANIZER_INVITATION_NOT_ACCEPTED");
+        }
         if (member.getRole() == OrganizerMemberRole.OWNER
                 && member.getMembershipStatus() == OrganizerMembershipStatus.ACTIVE) {
             long activeOwners = memberRepository.countByOrganizerIdAndRoleAndMembershipStatus(
@@ -370,8 +458,92 @@ public class OrganizerService {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "LAST_OWNER_CANNOT_BE_REMOVED");
             }
         }
+        if (member.getMembershipStatus() == OrganizerMembershipStatus.REVOKED) return;
         member.setMembershipStatus(OrganizerMembershipStatus.REVOKED);
         memberRepository.save(member);
+        revokeAssignments(organizerId, member.getUserId());
+        notifyMember(member.getUserId(), "ORGANIZER_MEMBER_REVOKED", "Quyền Ban tổ chức đã bị thu hồi",
+                "Bạn đã bị thu hồi tư cách thành viên Ban tổ chức.", "/organizer/my-events");
+    }
+
+    @Transactional(readOnly = true)
+    public List<EventAssignmentItem> listAssignments(String organizerId, String memberId, String authorization) {
+        organizerAccessService.require(organizerId, OrganizerPermission.ORGANIZER_MEMBER_MANAGE, authorization);
+        OrganizerMember member = activeMember(organizerId, memberId);
+        Map<String, StaffAssignment> assignments = assignmentRepository.findByUserIdAndStatus(
+                member.getUserId(), StaffAssignmentStatus.ACTIVE).stream()
+                .collect(Collectors.toMap(a -> a.getEvent().getId(), a -> a, (first, ignored) -> first));
+        return eventRepository.findByPrimaryOrganizerId(organizerId).stream()
+                .sorted(Comparator.comparing(Event::getTitle, Comparator.nullsLast(String.CASE_INSENSITIVE_ORDER)))
+                .map(event -> {
+                    StaffAssignment assignment = assignments.get(event.getId());
+                    return new EventAssignmentItem(event.getId(), event.getTitle(),
+                            assignment == null ? null : assignment.getRole().name(),
+                            assignment != null && !organizerId.equals(assignment.getOrganizerScopeId()));
+                }).toList();
+    }
+
+    @Transactional
+    public void setAssignment(String organizerId, String memberId, String eventId, String authorization, String rawRole) {
+        lockOrganization(organizerId);
+        OrganizerAccess actor = organizerAccessService.require(organizerId, OrganizerPermission.ORGANIZER_MEMBER_MANAGE, authorization);
+        OrganizerMember member = activeMember(organizerId, memberId);
+        requireMemberManager(actor, member);
+        Event event = eventRepository.findByIdForUpdate(eventId)
+                .filter(e -> organizerId.equals(e.getPrimaryOrganizerId()))
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "EVENT_NOT_FOUND"));
+        if (member.getRole() == OrganizerMemberRole.OWNER || member.getRole() == OrganizerMemberRole.ADMIN) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "EVENT_ACCESS_INHERITED");
+        }
+        StaffAssignment existing = assignmentRepository.findByEventIdAndUserId(eventId, member.getUserId()).orElse(null);
+        if (existing != null && !organizerId.equals(existing.getOrganizerScopeId())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "EVENT_ASSIGNMENT_INDEPENDENT");
+        }
+        if (rawRole == null || rawRole.isBlank()) {
+            if (existing == null || existing.getStatus() != StaffAssignmentStatus.ACTIVE) return;
+            revokeAssignment(existing);
+            notifyMember(member.getUserId(), "ORGANIZER_EVENT_ASSIGNMENT_REVOKED", "Quyền sự kiện đã bị thu hồi",
+                    "Bạn đã được gỡ phân công khỏi sự kiện " + event.getTitle() + ".", "/organizer/my-events");
+            return;
+        }
+        StaffRole role;
+        try {
+            role = StaffRole.valueOf(rawRole);
+        } catch (IllegalArgumentException invalid) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "INVALID_EVENT_ASSIGNMENT_ROLE");
+        }
+        if (role == StaffRole.OWNER || role == StaffRole.ADMIN) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "INVALID_EVENT_ASSIGNMENT_ROLE");
+        }
+        StaffAssignment assignment = existing == null
+                ? StaffAssignment.builder().event(event).organizerScopeId(organizerId).userId(member.getUserId()).build()
+                : existing;
+        if (assignment.getRole() == role && assignment.getStatus() == StaffAssignmentStatus.ACTIVE) return;
+        assignment.setStatus(StaffAssignmentStatus.ACTIVE);
+        assignment.setRole(role);
+        assignment.setRevokedAt(null);
+        assignment.setAssignedAt(LocalDateTime.now());
+        assignmentRepository.save(assignment);
+        notifyMember(member.getUserId(), "ORGANIZER_EVENT_ASSIGNED", "Bạn được phân công vào sự kiện",
+                event.getTitle(), "/organizer/events/" + eventId + "/manage");
+    }
+
+    private OrganizerMember activeMember(String organizerId, String memberId) {
+        return memberRepository.findById(memberId)
+                .filter(member -> organizerId.equals(member.getOrganizerId()) && member.getMembershipStatus() == OrganizerMembershipStatus.ACTIVE)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "ORGANIZER_MEMBER_NOT_FOUND"));
+    }
+
+    private void revokeAssignments(String organizerId, String userId) {
+        assignmentRepository.findByOrganizerScopeIdAndUserId(organizerId, userId).stream()
+                .filter(assignment -> assignment.getStatus() == StaffAssignmentStatus.ACTIVE)
+                .forEach(this::revokeAssignment);
+    }
+
+    private void revokeAssignment(StaffAssignment assignment) {
+        assignment.setStatus(StaffAssignmentStatus.REVOKED);
+        assignment.setRevokedAt(LocalDateTime.now());
+        assignmentRepository.save(assignment);
     }
 
     EventOrganizer resolveActiveOrganizer(String idOrSlug) {
@@ -387,8 +559,15 @@ public class OrganizerService {
         return org;
     }
 
-    private MyOrganizationItem toMyOrganizationItem(EventOrganizer org, String role, Set<String> permissions) {
-        long manageableEventCount = eventRepository.findEventIdsByOrganizerIds(List.of(org.getId())).size();
+    private MyOrganizationItem toMyOrganizationItem(EventOrganizer org, String userId, String role, Set<String> permissions) {
+        var eventIds = eventRepository.findEventIdsByOrganizerIds(List.of(org.getId()));
+        long manageableEventCount = "STAFF".equals(role)
+                ? assignmentRepository.findByUserIdAndStatus(userId, StaffAssignmentStatus.ACTIVE).stream()
+                        .filter(assignment -> eventIds.contains(assignment.getEvent().getId()))
+                        .filter(assignment -> assignment.getOrganizerScopeId() == null
+                                || org.getId().equals(assignment.getOrganizerScopeId()))
+                        .count()
+                : eventIds.size();
         return new MyOrganizationItem(
                 org.getId(),
                 org.getSlug(),
@@ -432,45 +611,6 @@ public class OrganizerService {
                 toUtc(member.getJoinedAt()),
                 toUtc(member.getCreatedAt())
         );
-    }
-
-    private OrganizerEligibilityResponse requireEligibleOrganizer(String authorization) {
-        if (authorization == null || authorization.isBlank()) {
-            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "UNAUTHORIZED");
-        }
-        try {
-            OrganizerEligibilityResponse eligibility = userServiceClient.getOrganizerEligibility(authorization);
-            if (eligibility == null || !eligibility.eligible() || eligibility.userId() == null) {
-                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "EKYC_REQUIRED");
-            }
-            return eligibility;
-        } catch (FeignException.Unauthorized | FeignException.Forbidden rejected) {
-            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "UNAUTHORIZED");
-        } catch (ResponseStatusException rse) {
-            throw rse;
-        } catch (Exception e) {
-            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "EKYC_STATUS_UNAVAILABLE");
-        }
-    }
-
-    private String resolveTargetUserId(MemberAddRequest request) {
-        if (request.userId() != null && !request.userId().isBlank()) {
-            return request.userId().trim();
-        }
-        if (request.email() != null && !request.email().isBlank()) {
-            try {
-                EventMemberInviteRequest inviteReq = new EventMemberInviteRequest();
-                inviteReq.setEmail(request.email().trim());
-                inviteReq.setRole(StaffRole.MANAGER);
-                UserInviteResponse inviteResp = userInternalServiceClient.inviteUser(inviteReq);
-                if (inviteResp != null && inviteResp.getUserId() != null && !inviteResp.getUserId().isBlank()) {
-                    return inviteResp.getUserId();
-                }
-            } catch (Exception e) {
-                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "USER_SERVICE_UNAVAILABLE", e);
-            }
-        }
-        throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "USER_IDENTIFIER_REQUIRED");
     }
 
     private static OrganizerMemberRole parseRole(String rawRole, OrganizerMemberRole defaultRole) {

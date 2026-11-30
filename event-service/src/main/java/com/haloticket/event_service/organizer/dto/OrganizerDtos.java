@@ -103,8 +103,15 @@ public final class OrganizerDtos {
             String userId,
             String email,
             String name,
-            String role
+            String role,
+            String message
     ) {}
+
+    public record InvitationItem(String id, String organizerId, String organizerName, String email,
+            String role, String invitedBy, Instant sentAt, Instant expiresAt, String status, String message) {}
+
+    public record EventAssignmentItem(String eventId, String eventTitle, String role, boolean independent) {}
+    public record EventAssignmentRequest(String role) {}
 
     public record MemberUpdateRequest(
             String role,

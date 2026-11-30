@@ -340,19 +340,17 @@ class EventScopedAuthorizationTest {
     // --- who owns an event comes from staff_assignments only ---------------------------------------------------------------
 
     @Test
-    void creatingAnEventGivesTheCreatorExactlyOneActiveOwnerAssignment() throws Exception {
+    void creatingDraftDoesNotAssignOwnerOrOperatingPermissions() throws Exception {
         EventCreateRequest request = new EventCreateRequest();
         request.setTitle("Brand new");
         request.setOrganizerName("New Org");
         request.setStatus("DRAFT");
         String id = eventService.createEvent(request, "kc-newbie").getId();
 
-        List<StaffAssignment> rows = assignments.findByEventId(id);
-        assertThat(rows).hasSize(1);
-        assertThat(rows.get(0).getUserId()).isEqualTo("u-newbie"); // the user-service id that the permission function compares
-        assertThat(rows.get(0).getRole()).isEqualTo(StaffRole.OWNER);
-        assertThat(rows.get(0).getStatus()).isEqualTo(StaffAssignmentStatus.ACTIVE);
-        mvc.perform(as(get("/api/events/" + id + "/members/my-access"), "newbie")).andExpect(jsonPath("$.role").value("OWNER"));
+        assertThat(assignments.findByEventId(id)).isEmpty();
+        mvc.perform(as(get("/api/events/" + id + "/members/my-access"), "newbie"))
+                .andExpect(jsonPath("$.role").doesNotExist())
+                .andExpect(jsonPath("$.permissions[0]").value("EVENT_EDIT"));
         assertThat(myEvents("newbie")).containsExactly(id);
     }
 

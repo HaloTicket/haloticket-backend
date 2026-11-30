@@ -12,6 +12,7 @@ import com.haloticket.event_service.event.dto.EventCreateRequest;
 import com.haloticket.event_service.event.entity.Event;
 import com.haloticket.event_service.event.entity.EventOrganizer;
 import com.haloticket.event_service.event.model.EventOrganizerStatus;
+import com.haloticket.event_service.event.model.EventApprovalStatus;
 import com.haloticket.event_service.event.model.EventStatus;
 import com.haloticket.event_service.event.repository.EventOrganizerRepository;
 import com.haloticket.event_service.event.repository.EventRepository;
@@ -47,6 +48,9 @@ import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.web.server.ResponseStatusException;
 
+import com.haloticket.event_service.shared.client.NotificationAdminDirectoryClient;
+import com.haloticket.event_service.blog.repository.BlogNotificationOutboxRepository;
+import com.haloticket.event_service.shared.authz.EventPermissions;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
@@ -98,6 +102,8 @@ class OrganizerFoundationTest {
     @Autowired StaffAssignmentRepository assignments;
     @Autowired OrganizerAccessService organizerAccessService;
     @Autowired EventCatalogWriter catalogWriter;
+    @Autowired EventPermissions permissions;
+    @Autowired BlogNotificationOutboxRepository outbox;
     @Autowired BlogPostRepository blogPosts;
     @Autowired BlogRevisionRepository blogRevisions;
 
@@ -105,9 +111,11 @@ class OrganizerFoundationTest {
     @MockitoBean DatabaseSchemaInitializer schemaInitializer;
     @MockitoBean UserServiceClient users;
     @MockitoBean UserInternalServiceClient userInternalClient;
+    @MockitoBean NotificationAdminDirectoryClient recipientDirectory;
 
     @BeforeEach
     void setUp() {
+        outbox.deleteAll();
         blogRevisions.deleteAll();
         blogPosts.deleteAll();
         assignments.deleteAll();
@@ -149,19 +157,9 @@ class OrganizerFoundationTest {
 
     @Test
     void singleUserCanOwnMultipleOrganizersWithDistinctIdsAndUniqueSlugs() throws Exception {
-        JsonNode org1 = performJson(as(post("/api/organizer/organizations")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(json.writeValueAsString(Map.of(
-                        "name", "GenZania Entertainment",
-                        "description", "Âm nhạc & Giải trí"
-                ))), "org-owner"), 201);
+        JsonNode org1 = seedOrganizer("org-owner", "GenZania Entertainment");
 
-        JsonNode org2 = performJson(as(post("/api/organizer/organizations")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(json.writeValueAsString(Map.of(
-                        "name", "GenZania Entertainment",
-                        "description", "Chi nhánh Hà Nội"
-                ))), "org-owner"), 201);
+        JsonNode org2 = seedOrganizer("org-owner", "GenZania Entertainment");
 
         assertThat(org1.get("id").asText()).isNotBlank();
         assertThat(org2.get("id").asText()).isNotBlank();
@@ -176,24 +174,18 @@ class OrganizerFoundationTest {
 
     @Test
     void organizationProfileAndMembersEnforceOrganizerPermissions() throws Exception {
-        JsonNode org = performJson(as(post("/api/organizer/organizations")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(json.writeValueAsString(Map.of("name", "Halo Music"))), "owner1"), 201);
+        JsonNode org = seedOrganizer("owner1", "Halo Music");
         String orgId = org.get("id").asText();
 
         // Add STAFF (only ORGANIZER_READ) and MANAGER (cannot ORGANIZER_UPDATE or ORGANIZER_MEMBER_MANAGE)
-        JsonNode staffMember = performJson(as(post("/api/organizer/organizations/" + orgId + "/members")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(json.writeValueAsString(Map.of("userId", "u-staff1", "role", "STAFF"))), "owner1"), 201);
+        JsonNode staffMember = seedMember(orgId, "u-staff1", OrganizerMemberRole.STAFF);
         String staffMemberId = staffMember.get("id").asText();
 
-        performJson(as(post("/api/organizer/organizations/" + orgId + "/members")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(json.writeValueAsString(Map.of("userId", "u-manager1", "role", "MANAGER"))), "owner1"), 201);
+        seedMember(orgId, "u-manager1", OrganizerMemberRole.MANAGER);
 
-        // STAFF can read detail and members, cannot update org or manage members
+        // STAFF can read their organization profile without access to the member directory
         mvc.perform(as(get("/api/organizer/organizations/" + orgId), "staff1")).andExpect(status().isOk());
-        mvc.perform(as(get("/api/organizer/organizations/" + orgId + "/members"), "staff1")).andExpect(status().isOk());
+        mvc.perform(as(get("/api/organizer/organizations/" + orgId + "/members"), "staff1")).andExpect(status().isForbidden());
         mvc.perform(as(patch("/api/organizer/organizations/" + orgId)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(json.writeValueAsString(Map.of("name", "Hacked Name"))), "staff1"))
@@ -209,8 +201,8 @@ class OrganizerFoundationTest {
         // Owner can update org and change member role
         JsonNode updated = performJson(as(patch("/api/organizer/organizations/" + orgId)
                 .contentType(MediaType.APPLICATION_JSON)
-                .content(json.writeValueAsString(Map.of("name", "Halo Music Official", "contactInformation", "contact@halo.vn"))), "owner1"), 200);
-        assertThat(updated.get("name").asText()).isEqualTo("Halo Music Official");
+                .content(json.writeValueAsString(Map.of("contactInformation", "contact@halo.vn"))), "owner1"), 200);
+        assertThat(updated.get("name").asText()).isEqualTo("Halo Music");
         assertThat(updated.get("contactInformation").asText()).isEqualTo("contact@halo.vn");
 
         JsonNode promoted = performJson(as(patch("/api/organizer/organizations/" + orgId + "/members/" + staffMemberId)
@@ -227,9 +219,7 @@ class OrganizerFoundationTest {
 
     @Test
     void eventMemberOnEventACannotAccessOrganizerOrEventB() throws Exception {
-        JsonNode org = performJson(as(post("/api/organizer/organizations")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(json.writeValueAsString(Map.of("name", "Sao Mai Group"))), "owner1"), 201);
+        JsonNode org = seedOrganizer("owner1", "Sao Mai Group");
         String orgId = org.get("id").asText();
 
         Event eventA = events.save(Event.builder()
@@ -269,14 +259,10 @@ class OrganizerFoundationTest {
 
     @Test
     void revokingMemberRemovesAccessImmediatelyButPreservesConflictOfInterestHistory() throws Exception {
-        JsonNode org = performJson(as(post("/api/organizer/organizations")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(json.writeValueAsString(Map.of("name", "Org Alpha"))), "ownerA"), 201);
+        JsonNode org = seedOrganizer("ownerA", "Org Alpha");
         String orgId = org.get("id").asText();
 
-        JsonNode added = performJson(as(post("/api/organizer/organizations/" + orgId + "/members")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(json.writeValueAsString(Map.of("userId", "u-former", "role", "MANAGER"))), "ownerA"), 201);
+        JsonNode added = seedMember(orgId, "u-former", OrganizerMemberRole.MANAGER);
         String memberId = added.get("id").asText();
 
         Event eventA = events.save(Event.builder()
@@ -304,12 +290,8 @@ class OrganizerFoundationTest {
 
     @Test
     void organizerOfUnrelatedOrgHasNoConflictOfInterestOnOtherOrgEvent() throws Exception {
-        JsonNode orgA = performJson(as(post("/api/organizer/organizations")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(json.writeValueAsString(Map.of("name", "Org A"))), "ownerA"), 201);
-        performJson(as(post("/api/organizer/organizations")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(json.writeValueAsString(Map.of("name", "Org B"))), "ownerB"), 201);
+        JsonNode orgA = seedOrganizer("ownerA", "Org A");
+        seedOrganizer("ownerB", "Org B");
 
         Event eventA = events.save(Event.builder()
                 .title("Concert A")
@@ -324,9 +306,7 @@ class OrganizerFoundationTest {
 
     @Test
     void cannotDemoteOrRevokeLastActiveOwner() throws Exception {
-        JsonNode org = performJson(as(post("/api/organizer/organizations")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(json.writeValueAsString(Map.of("name", "Sole Owner Org"))), "owner1"), 201);
+        JsonNode org = seedOrganizer("owner1", "Sole Owner Org");
         String orgId = org.get("id").asText();
 
         JsonNode members = performJson(as(get("/api/organizer/organizations/" + orgId + "/members"), "owner1"), 200);
@@ -343,14 +323,10 @@ class OrganizerFoundationTest {
 
     @Test
     void eventCreationWithExplicitOrganizerIdValidatesMembershipAndPreservesCreatedBy() throws Exception {
-        JsonNode org = performJson(as(post("/api/organizer/organizations")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(json.writeValueAsString(Map.of("name", "Event Host Org"))), "owner1"), 201);
+        JsonNode org = seedOrganizer("owner1", "Event Host Org");
         String orgId = org.get("id").asText();
 
-        performJson(as(post("/api/organizer/organizations/" + orgId + "/members")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(json.writeValueAsString(Map.of("userId", "u-co-admin", "role", "ADMIN"))), "owner1"), 201);
+        seedMember(orgId, "u-co-admin", OrganizerMemberRole.ADMIN);
 
         // Outsider fails 403
         EventCreateRequest outsiderReq = baseEventRequest("Outsider Event");
@@ -379,6 +355,175 @@ class OrganizerFoundationTest {
         EventCatalogWriter.Saved updated = catalogWriter.save(editReq, "u-owner1");
         assertThat(updated.event().getPrimaryOrganizerId()).isEqualTo(orgId);
         assertThat(updated.event().getCreatedBy()).isEqualTo("u-co-admin");
+    }
+
+    @Test
+    void autosaveAndSubmissionKeepOrganizerInformationOnTheEvent() {
+        long profilesBefore = organizers.count();
+        long membershipsBefore = organizerMembers.count();
+        EventCreateRequest draft = baseEventRequest("First event");
+        draft.setOrganizerName(null);
+        draft.setOrganizerInfo(null);
+        Event saved = catalogWriter.save(draft, "u-new-organizer").event();
+        assertThat(saved.getPrimaryOrganizerId()).isNull();
+
+        draft.setEventId(saved.getId());
+        draft.setOrganizerName("New Lantern Music");
+        draft.setOrganizerInfo("Live music production");
+        catalogWriter.save(draft, "u-new-organizer");
+        draft.setStatus("PENDING");
+        catalogWriter.save(draft, "u-new-organizer");
+        assertThat(organizers.count()).isEqualTo(profilesBefore);
+        assertThat(organizerMembers.count()).isEqualTo(membershipsBefore);
+    }
+
+    @Test
+    void approvalAloneCreatesOrganizerAndEnqueuesRoleAndNotificationExactlyOnce() throws Exception {
+        mvc.perform(as(post("/api/organizer/organizations")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"Legacy bypass\"}"), "applicant"))
+                .andExpect(status().isMethodNotAllowed());
+
+        EventCreateRequest req = baseEventRequest("First Approval");
+        req.setClientDraftKey("00000000-0000-4000-8000-000000000011");
+        req.setOrganizerName("Lantern Studio");
+        req.setOrganizerInfo("Event production");
+        req.setAccountHolder("Applicant");
+        req.setAccountNumber("12345678");
+        Event draft = catalogWriter.save(req, "u-applicant").event();
+        assertThat(catalogWriter.save(req, "u-applicant").event().getId()).isEqualTo(draft.getId());
+        assertThat(outbox.count()).isZero();
+        mvc.perform(as(patch("/api/events/" + draft.getId() + "/approve"), "admin-1"))
+                .andExpect(status().isConflict());
+        mvc.perform(get("/api/events/" + draft.getId())).andExpect(status().isNotFound());
+        mvc.perform(as(get("/api/events/" + draft.getId()), "applicant")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.clientDraftKey").value(req.getClientDraftKey()));
+        mvc.perform(as(get("/api/events/my-events"), "applicant")).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].clientDraftKey").value(req.getClientDraftKey()));
+        mvc.perform(as(get("/api/events/my-events"), "outsider")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(0));
+        assertThat(permissions.forUser("u-applicant", draft.getId(), false).permissions()).containsExactly(Permission.EVENT_EDIT);
+
+        req.setEventId(draft.getId());
+        req.setStatus("PENDING");
+        catalogWriter.save(req, "u-applicant");
+        assertThat(organizers.count()).isZero();
+        assertThat(organizerMembers.count()).isZero();
+        mvc.perform(as(patch("/api/events/" + draft.getId() + "/approve"), "applicant"))
+                .andExpect(status().isForbidden());
+        String approvalPath = "/api/events/" + draft.getId() + "/approve";
+        mvc.perform(as(patch(approvalPath), "admin-1")).andExpect(status().isConflict());
+        Event unsynced = events.findById(draft.getId()).orElseThrow();
+        assertThat(unsynced.getDraftPayoutData()).isNotBlank();
+        assertThat(unsynced.getDraftPayoutSynced()).isFalse();
+        catalogWriter.markDraftPayoutSynced(draft.getId(), unsynced.getDraftPayoutData());
+        try (var executor = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            var start = new java.util.concurrent.CountDownLatch(1);
+            java.util.concurrent.Callable<String> approve = () -> {
+                start.await();
+                return performJson(as(patch(approvalPath), "admin-1"), 200).path("primaryOrganizerId").asText();
+            };
+            var first = executor.submit(approve);
+            var second = executor.submit(approve);
+            start.countDown();
+            assertThat(first.get()).isNotBlank().isEqualTo(second.get());
+        }
+        assertThat(organizers.count()).isEqualTo(1);
+        assertThat(organizerMembers.count()).isEqualTo(1);
+        assertThat(assignments.findByEventId(draft.getId())).isEmpty();
+        assertThat(permissions.forUser("u-applicant", draft.getId(), false).has(Permission.FINANCE)).isTrue();
+        assertThat(outbox.findAll().stream().map(row -> row.getEventType()).toList())
+                .containsExactlyInAnyOrder("NEW_EVENT_APPROVAL", "ORGANIZER_APPLICATION_SUBMITTED", "ORGANIZER_ROLE_GRANT", "EVENT_APPROVED");
+    }
+
+    @Test
+    void rejectingAnUpdatePreservesPublicationAndTheOriginalOrganizer() throws Exception {
+        String orgId = seedOrganizer("owner1", "Original organizer").path("id").asText();
+        Event published = events.save(Event.builder().title("Published event").primaryOrganizerId(orgId)
+                .createdBy("u-owner1").eventStatus(EventStatus.LIVE)
+                .eventApprovalStatus(EventApprovalStatus.UPDATE_PENDING).build());
+        mvc.perform(as(patch("/api/events/" + published.getId() + "/reject")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"reason\":\"Please review changes\"}"), "admin-1"))
+                .andExpect(status().isOk());
+        mvc.perform(get("/api/events/" + published.getId())).andExpect(status().isOk());
+        EventCreateRequest request = baseEventRequest("Application under a different brand");
+        request.setStatus("PENDING");
+        request.setEventId(published.getId());
+        request.setRegisterNewOrganizer(true);
+        assertThatThrownBy(() -> catalogWriter.save(request, "u-owner1"))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
+                .hasMessageContaining("EVENT_ORGANIZER_CHANGE_NOT_ALLOWED");
+    }
+
+    @Test
+    void revokedApplicantCannotWithdrawAnExistingOrganizationsPendingEvent() throws Exception {
+        String orgId = seedOrganizer("owner1", "Organization under review").path("id").asText();
+        seedMember(orgId, "u-former", OrganizerMemberRole.ADMIN);
+        Event pending = events.save(Event.builder().title("Pending event").primaryOrganizerId(orgId)
+                .createdBy("u-former").eventStatus(EventStatus.PENDING)
+                .eventApprovalStatus(EventApprovalStatus.PENDING).build());
+        OrganizerMember former = organizerMembers.findByOrganizerIdAndUserId(orgId, "u-former").orElseThrow();
+        former.setMembershipStatus(OrganizerMembershipStatus.REVOKED);
+        organizerMembers.save(former);
+        String path = "/api/events/" + pending.getId() + "/cancel-approval-request";
+        mvc.perform(as(patch(path), "former")).andExpect(status().isForbidden());
+        mvc.perform(as(patch(path), "owner1")).andExpect(status().isOk());
+    }
+
+    @Test
+    void invitationRequiresConsentAndRevocationIsScopedToOrganizationAssignment() throws Exception {
+        String org = seedOrganizer("owner1", "Organization A").path("id").asText();
+        String otherOrg = seedOrganizer("owner2", "Organization B").path("id").asText();
+        seedMember(otherOrg, "u-invitee", OrganizerMemberRole.STAFF);
+        when(recipientDirectory.resolve("invitee@example.com")).thenReturn(new NotificationAdminDirectoryClient.Account("u-invitee"));
+        JsonNode invited = performJson(as(post("/api/organizer/organizations/" + org + "/members")
+                .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(Map.of(
+                    "email", "invitee@example.com", "role", "STAFF"))), "owner1"), 201);
+        String invitePath = "/api/organizer/organizations/" + org + "/invitations/" + invited.path("id").asText();
+        assertThat(invited.path("status").asText()).isEqualTo("PENDING");
+        assertThat(performJson(as(get("/api/organizer/organizations/" + org + "/members"), "owner1"), 200).size()).isEqualTo(1);
+        mvc.perform(as(post(invitePath + "/respond").param("accept", "true"), "outsider")).andExpect(status().isNotFound());
+        mvc.perform(as(post(invitePath + "/respond").param("accept", "true"), "invitee")).andExpect(status().isOk());
+        mvc.perform(as(post(invitePath + "/respond").param("accept", "true"), "invitee")).andExpect(status().isOk());
+
+        String membership = organizerMembers.findByOrganizerIdAndUserId(org, "u-invitee").orElseThrow().getId();
+        Event inside = events.save(Event.builder().title("Assigned").primaryOrganizerId(org).eventStatus(EventStatus.LIVE).build());
+        Event outside = events.save(Event.builder().title("Other").primaryOrganizerId(otherOrg).eventStatus(EventStatus.LIVE).build());
+        String assignmentPath = "/api/organizer/organizations/" + org + "/members/" + membership + "/assignments/";
+        mvc.perform(as(put(assignmentPath + outside.getId()).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"role\":\"CHECKIN_STAFF\"}"), "owner1")).andExpect(status().isNotFound());
+        mvc.perform(as(put(assignmentPath + inside.getId()).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"role\":\"CHECKIN_STAFF\"}"), "owner1")).andExpect(status().isNoContent());
+        assertThat(permissions.forUser("u-invitee", inside.getId(), false).has(Permission.CHECKIN_SCAN)).isTrue();
+        assertThat(permissions.forUser("u-invitee", inside.getId(), false).has(Permission.FINANCE)).isFalse();
+        mvc.perform(as(delete("/api/organizer/organizations/" + org + "/members/" + membership), "owner1"))
+                .andExpect(status().isNoContent());
+        assertThat(permissions.forUser("u-invitee", inside.getId(), false).permissions()).isEmpty();
+        assertThat(organizerAccessService.activeOrganizerIdsForUser("u-invitee")).containsExactly(otherOrg);
+        assertThat(outbox.findAll().stream().filter(row -> "ORGANIZER_ROLE_GRANT".equals(row.getEventType())).count()).isEqualTo(1);
+    }
+
+    @Test
+    void resendingAnExpiredInvitationInvalidatesItsOldLink() throws Exception {
+        String org = seedOrganizer("owner1", "Organization with invitations").path("id").asText();
+        when(recipientDirectory.resolve("invitee@example.com"))
+                .thenReturn(new NotificationAdminDirectoryClient.Account("u-invitee"));
+        String invitations = "/api/organizer/organizations/" + org + "/invitations/";
+        JsonNode invited = performJson(as(post("/api/organizer/organizations/" + org + "/members")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"email\":\"invitee@example.com\",\"role\":\"STAFF\"}"),
+                "owner1"), 201);
+        String previous = invitations + invited.path("id").asText();
+        OrganizerMember row = organizerMembers.findByOrganizerIdAndUserId(org, "u-invitee").orElseThrow();
+        row.setInvitationExpiresAt(LocalDateTime.now().minusMinutes(1));
+        organizerMembers.save(row);
+        mvc.perform(as(post(previous + "/respond").param("accept", "true"), "invitee"))
+                .andExpect(status().isConflict());
+        JsonNode resent = performJson(as(post(previous + "/manage").param("resend", "true"), "owner1"), 200);
+        assertThat(resent.path("id").asText()).isNotEqualTo(invited.path("id").asText());
+        mvc.perform(as(post(previous + "/respond").param("accept", "true"), "invitee"))
+                .andExpect(status().isNotFound());
+        String current = invitations + resent.path("id").asText();
+        mvc.perform(as(post(current + "/manage").param("resend", "false"), "owner1")).andExpect(status().isOk());
+        mvc.perform(as(post(current + "/respond").param("accept", "true"), "invitee")).andExpect(status().isConflict());
     }
 
     @Test
@@ -443,18 +588,12 @@ class OrganizerFoundationTest {
     }
 
     @Test
-    void creatingEventWithoutOrganizerIdFailsWhenUserHasTwoActiveOrganizers() throws Exception {
-        performJson(as(post("/api/organizer/organizations")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(json.writeValueAsString(Map.of("name", "First Org"))), "owner1"), 201);
-        performJson(as(post("/api/organizer/organizations")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(json.writeValueAsString(Map.of("name", "Second Org"))), "owner1"), 201);
+    void userWithTwoActiveOrganizersCanSaveSeparateRegistrationAsDraft() throws Exception {
+        seedOrganizer("owner1", "First Org");
+        seedOrganizer("owner1", "Second Org");
 
         EventCreateRequest reqWithoutOrgId = baseEventRequest("Ambiguous Org Event");
-        assertThatThrownBy(() -> catalogWriter.save(reqWithoutOrgId, "u-owner1"))
-                .isInstanceOf(ResponseStatusException.class)
-                .hasMessageContaining("ORGANIZER_SELECTION_REQUIRED");
+        assertThat(catalogWriter.save(reqWithoutOrgId, "u-owner1").event().getPrimaryOrganizerId()).isNull();
     }
 
     @Test
@@ -473,18 +612,15 @@ class OrganizerFoundationTest {
                 .membershipStatus(OrganizerMembershipStatus.REVOKED)
                 .build());
 
-        // Creating a new event without organizerId must fail
+        // Existing revoked membership does not prevent a separate application draft
         EventCreateRequest createNoOrg = baseEventRequest("Blocked Create");
-        assertThatThrownBy(() -> catalogWriter.save(createNoOrg, "u-rev-owner"))
-                .isInstanceOf(ResponseStatusException.class)
-                .hasMessageContaining("ORGANIZER_ACCESS_DENIED");
+        assertThat(catalogWriter.save(createNoOrg, "u-rev-owner").event().getPrimaryOrganizerId()).isNull();
 
         // Creating a new event with explicit organizerId must fail
         EventCreateRequest createWithOrg = baseEventRequest("Blocked Explicit Create");
         createWithOrg.setOrganizerId(org.getId());
         assertThatThrownBy(() -> catalogWriter.save(createWithOrg, "u-rev-owner"))
-                .isInstanceOf(ResponseStatusException.class)
-                .hasMessageContaining("ORGANIZER_ACCESS_DENIED");
+                .isInstanceOf(ResponseStatusException.class).hasMessageContaining("ORGANIZER_ACCESS_DENIED");
 
         // Editing an event where user only has StaffAssignment(OWNER) saves event WITHOUT mutating EventOrganizer
         Event ev = events.save(Event.builder()
@@ -514,7 +650,7 @@ class OrganizerFoundationTest {
 
     @Test
     void unmigratedLegacyProfileWithoutActiveMembershipCannotRegainPrivilegesViaCreateFlow() {
-        organizers.save(EventOrganizer.builder()
+        EventOrganizer legacy = organizers.save(EventOrganizer.builder()
                 .userId("u-skipped")
                 .name("Skipped Legacy Profile")
                 .slug("skipped-legacy-profile")
@@ -522,6 +658,7 @@ class OrganizerFoundationTest {
                 .build());
 
         EventCreateRequest req = baseEventRequest("Attempt Privilege Regain");
+        req.setOrganizerId(legacy.getId());
         assertThatThrownBy(() -> catalogWriter.save(req, "u-skipped"))
                 .isInstanceOf(ResponseStatusException.class)
                 .hasMessageContaining("ORGANIZER_ACCESS_DENIED");
@@ -632,6 +769,21 @@ class OrganizerFoundationTest {
             post.setPublishedRevisionId(rev.getId());
         }
         return blogPosts.save(post);
+    }
+
+    private JsonNode seedOrganizer(String subject, String name) throws Exception {
+        String userId = "u-" + subject;
+        String base = name.toLowerCase(java.util.Locale.ROOT).replaceAll("[^a-z0-9]+", "-");
+        String slug = organizers.existsBySlug(base) ? base + "-2" : base;
+        EventOrganizer org = organizers.save(EventOrganizer.builder().userId(userId).name(name).slug(slug).build());
+        seedMember(org.getId(), userId, OrganizerMemberRole.OWNER);
+        return performJson(as(get("/api/organizer/organizations/" + org.getId()), subject), 200);
+    }
+
+    private JsonNode seedMember(String organizerId, String userId, OrganizerMemberRole role) {
+        OrganizerMember member = organizerMembers.save(OrganizerMember.builder()
+                .organizerId(organizerId).userId(userId).role(role).membershipStatus(OrganizerMembershipStatus.ACTIVE).build());
+        return json.createObjectNode().put("id", member.getId());
     }
 
     private static EventCreateRequest baseEventRequest(String title) {

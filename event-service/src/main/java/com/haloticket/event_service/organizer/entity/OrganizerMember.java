@@ -43,6 +43,24 @@ public class OrganizerMember {
     @Column(name = "invited_by")
     private String invitedBy;
 
+    @Column(name = "invitation_id", length = 36, unique = true)
+    private String invitationId;
+
+    @Column(name = "invitation_email")
+    private String invitationEmail;
+
+    @Column(name = "invitation_sent_at")
+    private LocalDateTime invitationSentAt;
+
+    @Column(name = "invitation_expires_at")
+    private LocalDateTime invitationExpiresAt;
+
+    @Column(name = "invitation_status", length = 16)
+    private String invitationStatus;
+
+    @Column(name = "invitation_message", length = 500)
+    private String invitationMessage;
+
     @Column(name = "joined_at")
     private LocalDateTime joinedAt;
 

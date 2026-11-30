@@ -4,6 +4,9 @@ import com.haloticket.event_service.event.entity.EventOrganizer;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.repository.query.Param;
+import jakarta.persistence.LockModeType;
 import org.springframework.stereotype.Repository;
 
 import java.util.Collection;
@@ -13,12 +16,20 @@ import java.util.Optional;
 /** Truy vấn hồ sơ nhà tổ chức sự kiện {@code EventOrganizer}. */
 @Repository
 public interface EventOrganizerRepository extends JpaRepository<EventOrganizer, String> {
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select o from EventOrganizer o where o.id = :id")
+    Optional<EventOrganizer> findByIdForUpdate(@Param("id") String id);
+
     /** Lấy hồ sơ nhà tổ chức tạo gần nhất của một người dùng. */
     Optional<EventOrganizer> findFirstByUserIdOrderByCreatedAtDesc(String userId);
     /** Lấy toàn bộ hồ sơ nhà tổ chức của một người dùng, mới nhất trước. */
     List<EventOrganizer> findByUserIdOrderByCreatedAtDesc(String userId);
     /** Tìm nhà tổ chức theo đúng tên. */
     Optional<EventOrganizer> findByName(String name);
+    @Query("select count(o) > 0 from EventOrganizer o where lower(trim(o.name)) = :name "
+            + "and (o.status is null or o.status <> 'REVOKED')")
+    boolean existsActiveName(@Param("name") String name);
+
     /** Tìm nhà tổ chức theo slug công khai. */
     Optional<EventOrganizer> findBySlug(String slug);
     /** Kiểm tra slug đã tồn tại hay chưa. */

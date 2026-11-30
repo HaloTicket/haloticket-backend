@@ -12,7 +12,7 @@ import java.util.List;
 
 /** Thực thể sự kiện (bảng {@code events}): nội dung, địa điểm, thời gian diễn và mở bán, trạng thái duyệt, nhà tổ chức, nhân sự, suất diễn và bản chụp vé đã đồng bộ. */
 @Entity
-@Table(name = "events")
+@Table(name = "events", uniqueConstraints = @UniqueConstraint(name = "uk_events_creator_draft_key", columnNames = {"created_by", "client_draft_key"}))
 @Getter
 @Setter
 @NoArgsConstructor
@@ -97,6 +97,36 @@ public class Event {
     @Column(name = "primary_organizer_id")
     private String primaryOrganizerId;
 
+    @Column(name = "draft_organizer_name", length = 80)
+    private String draftOrganizerName;
+
+    @Column(name = "draft_organizer_info", columnDefinition = "TEXT")
+    private String draftOrganizerInfo;
+
+    @Column(name = "draft_organizer_logo", columnDefinition = "TEXT")
+    private String draftOrganizerLogo;
+
+    @Column(name = "draft_organizer_contact", columnDefinition = "TEXT")
+    private String draftOrganizerContact;
+
+    @Column(name = "moderation_history", columnDefinition = "TEXT")
+    private String moderationHistory;
+
+    @Column(name = "register_new_organizer")
+    private Boolean registerNewOrganizer;
+
+    @Column(name = "draft_payout_data", columnDefinition = "TEXT")
+    private String draftPayoutData;
+
+    @Column(name = "draft_payout_synced")
+    private Boolean draftPayoutSynced;
+
+    @Column(name = "client_draft_key", length = 36)
+    private String clientDraftKey;
+
+    @Column(name = "draft_deleted_at")
+    private LocalDateTime draftDeletedAt;
+
     @Column(name = "created_by")
     private String createdBy;
 
@@ -152,7 +182,8 @@ public class Event {
         this.createdAt = LocalDateTime.now();
         this.updatedAt = LocalDateTime.now();
         if (this.eventStatus == null) this.eventStatus = EventStatus.PENDING;
-        if (this.eventApprovalStatus == null) this.eventApprovalStatus = EventApprovalStatus.PENDING;
+        if (this.eventApprovalStatus == null) this.eventApprovalStatus = this.eventStatus == EventStatus.DRAFT
+                ? EventApprovalStatus.DRAFT : EventApprovalStatus.PENDING;
     }
 
     /** Trước mỗi lần cập nhật: làm mới thời điểm cập nhật. */

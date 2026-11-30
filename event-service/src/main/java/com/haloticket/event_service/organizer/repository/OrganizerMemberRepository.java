@@ -15,6 +15,8 @@ public interface OrganizerMemberRepository extends JpaRepository<OrganizerMember
 
     Optional<OrganizerMember> findByOrganizerIdAndUserId(String organizerId, String userId);
 
+    Optional<OrganizerMember> findByOrganizerIdAndInvitationId(String organizerId, String invitationId);
+
     List<OrganizerMember> findByOrganizerIdOrderByCreatedAtAsc(String organizerId);
 
     List<OrganizerMember> findByUserIdAndMembershipStatus(String userId, OrganizerMembershipStatus status);

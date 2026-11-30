@@ -75,6 +75,10 @@ class MemberInvitationService {
         Event event = eventRepository.findById(eventId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "EVENT_NOT_FOUND"));
 
+        if (event.getPrimaryOrganizerId() != null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "INVITE_THROUGH_ORGANIZER");
+        }
+
         // người gọi (thành viên ACTIVE của sự kiện) không được mời chính địa chỉ email của mình
         staffAssignmentRepository.findByEventIdAndUserId(eventId, uid)
                 .filter(self -> self.getStatus() == StaffAssignmentStatus.ACTIVE)

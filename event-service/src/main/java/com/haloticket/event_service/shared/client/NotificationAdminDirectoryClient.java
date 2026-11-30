@@ -15,6 +15,11 @@ import java.util.List;
 )
 public interface NotificationAdminDirectoryClient {
 
+    record Account(String userId) {}
+
+    @GetMapping("/resolve")
+    Account resolve(@RequestParam("identifier") String identifier);
+
     @GetMapping("/admins")
     List<String> activeAdminIds(@RequestParam("limit") int limit);
 }

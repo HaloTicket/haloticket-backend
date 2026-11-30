@@ -56,6 +56,17 @@ public class EventResponseMapper {
 
     /** Dựng response đầy đủ của sự kiện: nhà tổ chức, suất diễn, câu hỏi tùy chỉnh, danh sách vé (ưu tiên ticket-service, dự phòng bản chụp cục bộ, bỏ vé ẩn), giá thấp nhất và trạng thái đồng bộ vé. Nếu giá thấp nhất tính được khác giá đang lưu thì cập nhật lại vào sự kiện. */
     public EventResponse toEventResponse(Event event) {
+        return toEventResponse(event, true);
+    }
+
+    public EventResponse toEventSummary(Event event) {
+        EventResponse response = toEventResponse(event, false);
+        response.setOrganizerContact(null);
+        response.setOrganizerApplicantId(null);
+        return response;
+    }
+
+    private EventResponse toEventResponse(Event event, boolean includeMembers) {
         if (event == null)
             return null;
 
@@ -204,6 +215,13 @@ public class EventResponseMapper {
                 .tickets(ticketsObj)
                 .customQuestions(customQuestionsObj)
                 .primaryOrganizerId(org != null ? org.getId() : event.getPrimaryOrganizerId())
+                .registerNewOrganizer(event.getRegisterNewOrganizer())
+                .organizerName(event.getDraftOrganizerName())
+                .organizerInfo(event.getDraftOrganizerInfo())
+                .organizerLogo(event.getDraftOrganizerLogo())
+                .organizerContact(event.getDraftOrganizerContact())
+                .organizerApplicantId(event.getEventApprovalStatus() == com.haloticket.event_service.event.model.EventApprovalStatus.APPROVED
+                        || event.getEventApprovalStatus() == com.haloticket.event_service.event.model.EventApprovalStatus.UPDATE_PENDING ? null : event.getCreatedBy())
                 .organizer(organizerDto)
                 .ticketsSync(ticketsUnavailable[0]
                         // không đọc được ticket-service: danh sách vé ở trên (nếu có) chỉ là bản chụp cục bộ, không phải dữ liệu đã lưu thật
@@ -212,7 +230,7 @@ public class EventResponseMapper {
                         : TicketsSyncDto.builder()
                                 .status(event.getTicketsSyncStatus() != null ? event.getTicketsSyncStatus().name() : null)
                                 .error(event.getTicketsSyncError()).syncedAt(event.getTicketsSyncedAt()).build())
-                .staffAssignments(staffAssignmentRepository.findByEventId(event.getId()).stream()
+                .staffAssignments(!includeMembers ? List.of() : staffAssignmentRepository.findByEventId(event.getId()).stream()
                         .map(a -> EventMemberResponse.builder()
                                 .id(a.getId())
                                 .name(a.getName())
@@ -222,6 +240,40 @@ public class EventResponseMapper {
                                 .build())
                         .collect(Collectors.toList()))
                 .build();
+    }
+
+    EventResponse toApprovalResponse(Event event) {
+        EventResponse response = toEventResponseWithPayoutDraft(event);
+        if (event.getModerationHistory() != null) {
+            try {
+                response.setModerationHistory(objectMapper.readValue(event.getModerationHistory(),
+                        new com.fasterxml.jackson.core.type.TypeReference<List<EventResponse.ModerationDecision>>() {}));
+            } catch (com.fasterxml.jackson.core.JsonProcessingException ignored) {
+                // The review form remains available for an event with malformed historic evidence.
+            }
+        }
+        return response;
+    }
+
+    EventResponse toEventResponseWithPayoutDraft(Event event) {
+        EventResponse response = toEventResponse(event);
+        response.setClientDraftKey(event.getClientDraftKey());
+        response.setDraftPayoutSynced(event.getDraftPayoutSynced());
+        if (event.getDraftPayoutData() == null) return response;
+        try {
+            var data = objectMapper.readTree(event.getDraftPayoutData());
+            response.setAccountHolder(data.path("accountHolder").asText(null));
+            response.setAccountNumber(data.path("accountNumber").asText(null));
+            response.setBankName(data.path("bankName").asText(null));
+            response.setBankBranch(data.path("bankBranch").asText(null));
+            response.setBusinessType(data.path("businessType").asText(null));
+            response.setTaxName(data.path("taxName").asText(null));
+            response.setTaxCode(data.path("taxCode").asText(null));
+            response.setTaxAddress(data.path("taxAddress").asText(null));
+        } catch (com.fasterxml.jackson.core.JsonProcessingException ignored) {
+            // The rest of the event remains available for editing.
+        }
+        return response;
     }
 
     /** Chuyển danh mục sang response; trạng thái trống được coi là {@code ACTIVE}. */
