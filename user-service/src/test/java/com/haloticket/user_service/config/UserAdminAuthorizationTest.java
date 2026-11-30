@@ -50,7 +50,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringJUnitWebConfig(UserAdminAuthorizationTest.TestConfiguration.class)
 @TestPropertySource(properties = {
         "spring.security.oauth2.resourceserver.jwt.issuer-uri=http://localhost:1/realms/test",
-        "spring.security.oauth2.resourceserver.jwt.jwk-set-uri=http://localhost:1/certs"})
+        "spring.security.oauth2.resourceserver.jwt.jwk-set-uri=http://localhost:1/certs",
+        "authz.event-scope.internal-token=test-internal"})
 class UserAdminAuthorizationTest {
 
     private static final String ID = "11111111-2222-3333-4444-555555555555";
@@ -123,10 +124,11 @@ class UserAdminAuthorizationTest {
 
     @Test
     void internalEndpointStillGrantsTheOtherRolesAndRejectsUnknownOnes() throws Exception {
-        mockMvc.perform(put("/api/internal/users/" + ID + "/roles/ORGANIZER")).andExpect(status().isOk());
+        mockMvc.perform(put("/api/internal/users/" + ID + "/roles/ORGANIZER")).andExpect(status().isForbidden());
+        mockMvc.perform(put("/api/internal/users/" + ID + "/roles/ORGANIZER").header("X-Internal-Token", "test-internal")).andExpect(status().isOk());
         verify(userService).addRoleToUser(ID, Role.ORGANIZER);
-        mockMvc.perform(put("/api/internal/users/" + ID + "/roles/organizer")).andExpect(status().isOk());
-        mockMvc.perform(put("/api/internal/users/" + ID + "/roles/NOPE")).andExpect(status().isBadRequest());
+        mockMvc.perform(put("/api/internal/users/" + ID + "/roles/organizer").header("X-Internal-Token", "test-internal")).andExpect(status().isOk());
+        mockMvc.perform(put("/api/internal/users/" + ID + "/roles/NOPE").header("X-Internal-Token", "test-internal")).andExpect(status().isBadRequest());
     }
 
     @Test

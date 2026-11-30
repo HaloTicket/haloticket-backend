@@ -146,7 +146,7 @@ class EkycServiceImplTest {
         );
 
         assertThat(result.status()).isEqualTo(EkycVerificationStatus.APPROVED);
-        assertThat(user.getRoles()).contains(Role.ORGANIZER);
+        assertThat(user.getRoles()).doesNotContain(Role.ORGANIZER);
         ArgumentCaptor<EkycProfile> profile = ArgumentCaptor.forClass(EkycProfile.class);
         verify(profileRepository).save(profile.capture());
         assertThat(profile.getValue().getDocumentNumber()).isNotEqualTo("079123456789");
