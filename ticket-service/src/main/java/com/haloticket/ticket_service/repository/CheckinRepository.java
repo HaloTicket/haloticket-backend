@@ -65,4 +65,12 @@ public interface CheckinRepository extends JpaRepository<Checkin, String> {
             + "AND (c.checkedInUserId = :userId OR (c.checkedInUserId IS NULL AND t.ownerId = :userId)) "
             + "ORDER BY c.checkedInAt DESC")
     List<Checkin> findValidAttendanceForUser(@Param("userId") String userId);
+
+    /** Toàn bộ lượt check-in hợp lệ của một sự kiện (chỉ gồm check-in VALID và vé USED). */
+    @EntityGraph(attributePaths = {"ticket", "ticket.ticketType"})
+    @Query("SELECT c FROM Checkin c JOIN c.ticket t WHERE c.eventId = :eventId "
+            + "AND c.status = com.haloticket.ticket_service.enums.CheckInStatus.VALID "
+            + "AND t.status = com.haloticket.ticket_service.enums.TicketStatus.USED "
+            + "ORDER BY c.checkedInAt ASC")
+    List<Checkin> findValidAttendanceForEvent(@Param("eventId") String eventId);
 }

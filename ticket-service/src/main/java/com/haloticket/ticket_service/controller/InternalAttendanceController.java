@@ -87,6 +87,38 @@ public class InternalAttendanceController {
                 .toList();
     }
 
+    @GetMapping("/events/{eventId}/attendees")
+    public List<EventAttendeeRecord> getEventAttendees(
+            @RequestHeader(name = "X-Internal-Token", required = false) String token,
+            @PathVariable String eventId) {
+        if (!access.isInternal(token)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "FORBIDDEN");
+        }
+        return checkinRepository.findValidAttendanceForEvent(eventId).stream()
+                .map(c -> {
+                    Ticket t = c.getTicket();
+                    String userId = resolveCheckedInUserId(c, t);
+                    if (userId == null || userId.isBlank()) {
+                        return null;
+                    }
+                    return new EventAttendeeRecord(
+                            userId,
+                            t != null ? t.getId() : null,
+                            resolveShowtimeId(c, t),
+                            c.getCheckedInAt()
+                    );
+                })
+                .filter(java.util.Objects::nonNull)
+                .toList();
+    }
+
+    private static String resolveCheckedInUserId(Checkin checkin, Ticket ticket) {
+        if (checkin.getCheckedInUserId() != null && !checkin.getCheckedInUserId().isBlank()) {
+            return checkin.getCheckedInUserId();
+        }
+        return ticket != null ? ticket.getOwnerId() : null;
+    }
+
     private static String resolveShowtimeId(Checkin checkin, Ticket ticket) {
         if (checkin.getShowtimeId() != null && !checkin.getShowtimeId().isBlank()) {
             return checkin.getShowtimeId();
@@ -117,6 +149,13 @@ public class InternalAttendanceController {
 
     public record UserAttendanceRecord(
             String eventId,
+            String ticketId,
+            String showtimeId,
+            LocalDateTime checkedInAt
+    ) {}
+
+    public record EventAttendeeRecord(
+            String userId,
             String ticketId,
             String showtimeId,
             LocalDateTime checkedInAt

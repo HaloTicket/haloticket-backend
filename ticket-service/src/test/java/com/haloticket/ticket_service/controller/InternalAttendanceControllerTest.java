@@ -89,6 +89,10 @@ class InternalAttendanceControllerTest {
                 .andExpect(status().isForbidden());
         mvc.perform(get("/api/internal/tickets/attendance/users/u1"))
                 .andExpect(status().isForbidden());
+        mvc.perform(get("/api/internal/tickets/attendance/events/e1/attendees"))
+                .andExpect(status().isForbidden());
+        mvc.perform(get("/api/internal/tickets/attendance/events/e1/attendees").header(H, "wrong"))
+                .andExpect(status().isForbidden());
     }
 
     @Test
@@ -174,5 +178,80 @@ class InternalAttendanceControllerTest {
                 .andExpect(jsonPath("$.length()").value(1))
                 .andExpect(jsonPath("$[0].eventId").value("e1"))
                 .andExpect(jsonPath("$[0].showtimeId").value("st-1"));
+    }
+
+    @Test
+    void listsVerifiedEventAttendeesOrderedAndExcludesInvalidRevokedAndTransferred() throws Exception {
+        MockMvc mvc = mvc();
+        TicketType tt = saveType("e1", "st-1");
+
+        LocalDateTime t1 = LocalDateTime.of(2026, 11, 20, 18, 0);
+        LocalDateTime t2 = LocalDateTime.of(2026, 11, 20, 19, 0);
+
+        // Valid + Used with explicit checkedInUserId (later checkin)
+        Ticket validUsed1 = tickets.save(Ticket.builder()
+                .ticketType(tt).eventId("e1").showtimeId("st-1").ownerId("owner-1")
+                .status(TicketStatus.USED).issueKey(UUID.randomUUID().toString()).build());
+        checkins.save(Checkin.builder()
+                .ticket(validUsed1).eventId("e1").checkedInUserId("attendee-2")
+                .showtimeId("st-1").status(CheckInStatus.VALID).checkedInAt(t2).build());
+
+        // Valid + Used with null checkedInUserId -> falls back to ticket.ownerId (earlier checkin)
+        Ticket validUsed2 = tickets.save(Ticket.builder()
+                .ticketType(tt).eventId("e1").showtimeId(null).ownerId("attendee-1")
+                .status(TicketStatus.USED).issueKey(UUID.randomUUID().toString()).build());
+        checkins.save(Checkin.builder()
+                .ticket(validUsed2).eventId("e1").checkedInUserId(null)
+                .showtimeId(null).status(CheckInStatus.VALID).checkedInAt(t1).build());
+
+        // Excluded: INVALID check-in on USED ticket
+        Ticket invalidCheckinTicket = tickets.save(Ticket.builder()
+                .ticketType(tt).eventId("e1").showtimeId("st-1").ownerId("invalid-user")
+                .status(TicketStatus.USED).issueKey(UUID.randomUUID().toString()).build());
+        checkins.save(Checkin.builder()
+                .ticket(invalidCheckinTicket).eventId("e1").checkedInUserId("invalid-user")
+                .showtimeId("st-1").status(CheckInStatus.INVALID).checkedInAt(t1.plusMinutes(10)).build());
+
+        // Excluded: VALID check-in on REVOKED ticket
+        Ticket revokedTicket = tickets.save(Ticket.builder()
+                .ticketType(tt).eventId("e1").showtimeId("st-1").ownerId("revoked-user")
+                .status(TicketStatus.REVOKED).issueKey(UUID.randomUUID().toString()).build());
+        checkins.save(Checkin.builder()
+                .ticket(revokedTicket).eventId("e1").checkedInUserId("revoked-user")
+                .showtimeId("st-1").status(CheckInStatus.VALID).checkedInAt(t1.plusMinutes(20)).build());
+
+        // Excluded: VALID check-in on TRANSFERED ticket
+        Ticket transferredTicket = tickets.save(Ticket.builder()
+                .ticketType(tt).eventId("e1").showtimeId("st-1").ownerId("transferred-user")
+                .status(TicketStatus.TRANSFERED).issueKey(UUID.randomUUID().toString()).build());
+        checkins.save(Checkin.builder()
+                .ticket(transferredTicket).eventId("e1").checkedInUserId("transferred-user")
+                .showtimeId("st-1").status(CheckInStatus.VALID).checkedInAt(t1.plusMinutes(30)).build());
+
+        // Excluded: blank userId on both checkin and ticket
+        Ticket blankOwnerTicket = tickets.save(Ticket.builder()
+                .ticketType(tt).eventId("e1").showtimeId("st-1").ownerId("   ")
+                .status(TicketStatus.USED).issueKey(UUID.randomUUID().toString()).build());
+        checkins.save(Checkin.builder()
+                .ticket(blankOwnerTicket).eventId("e1").checkedInUserId("")
+                .showtimeId("st-1").status(CheckInStatus.VALID).checkedInAt(t1.plusMinutes(40)).build());
+
+        // Different event should not appear
+        Ticket otherEventTicket = tickets.save(Ticket.builder()
+                .ticketType(tt).eventId("e2").showtimeId("st-2").ownerId("other-user")
+                .status(TicketStatus.USED).issueKey(UUID.randomUUID().toString()).build());
+        checkins.save(Checkin.builder()
+                .ticket(otherEventTicket).eventId("e2").checkedInUserId("other-user")
+                .showtimeId("st-2").status(CheckInStatus.VALID).checkedInAt(t1).build());
+
+        mvc.perform(get("/api/internal/tickets/attendance/events/e1/attendees").header(H, TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(2))
+                .andExpect(jsonPath("$[0].userId").value("attendee-1"))
+                .andExpect(jsonPath("$[0].ticketId").value(validUsed2.getId()))
+                .andExpect(jsonPath("$[0].showtimeId").value("st-1"))
+                .andExpect(jsonPath("$[1].userId").value("attendee-2"))
+                .andExpect(jsonPath("$[1].ticketId").value(validUsed1.getId()))
+                .andExpect(jsonPath("$[1].showtimeId").value("st-1"));
     }
 }
