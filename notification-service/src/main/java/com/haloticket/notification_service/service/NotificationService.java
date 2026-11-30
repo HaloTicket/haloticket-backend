@@ -1,15 +1,20 @@
 package com.haloticket.notification_service.service;
 
-import com.haloticket.notification_service.enums.InboxChannel;
-
 import com.haloticket.notification_service.dto.request.NotificationCreateRequest;
 import com.haloticket.notification_service.dto.request.NotificationTemplateCreateRequest;
+import com.haloticket.notification_service.dto.response.NotificationPageResponse;
 import com.haloticket.notification_service.dto.response.NotificationResponse;
 import com.haloticket.notification_service.dto.response.NotificationTemplateResponse;
+import com.haloticket.notification_service.dto.response.UnreadCountResponse;
+import com.haloticket.notification_service.enums.InboxCategory;
+import com.haloticket.notification_service.enums.InboxChannel;
+import com.haloticket.notification_service.enums.NotificationVisibility;
 
 import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
+import java.util.function.BiFunction;
 import com.haloticket.notification_service.event.NotificationEvent;
 
 /** Nghiệp vụ thông báo: mẫu, thông báo của người dùng, xử lý sự kiện Kafka và phát thông báo trực tiếp. */
@@ -92,6 +97,18 @@ public interface NotificationService {
 
     NotificationResponse publishDirectEvent(String eventId, String userId, String type, String title, String message, String variablesJson);
 
+    default NotificationResponse publishDirectEvent(
+            String eventId,
+            String userId,
+            String type,
+            String title,
+            String message,
+            String variablesJson,
+            NotificationVisibility visibility
+    ) {
+        return publishDirectEvent(eventId, userId, type, title, message, variablesJson);
+    }
+
     /**
      * Lưu thông báo từ sự kiện Kafka, idempotent theo {@code eventId}, rồi đẩy qua STOMP.
      *
@@ -136,6 +153,61 @@ public interface NotificationService {
      */
     default NotificationResponse publishDirectNotification(String userId, String type, String title, String message) {
         return publishDirectNotification(userId, type, title, message, null);
+    }
+
+    /** Title and message computed for an aggregated notification group count and actor sample. */
+    record GroupedContent(String title, String message) {}
+
+    default NotificationPageResponse getUserNotificationsPage(
+            Collection<String> aliases,
+            InboxChannel channel,
+            String status,
+            InboxCategory category,
+            String organizerId,
+            String query,
+            int page,
+            int size
+    ) {
+        throw new UnsupportedOperationException("Paginated inbox is not implemented");
+    }
+
+    default UnreadCountResponse getUnreadCount(Collection<String> aliases, InboxChannel channel) {
+        throw new UnsupportedOperationException("Unread count is not implemented");
+    }
+
+    default NotificationResponse publishAggregatedEvent(
+            String eventId,
+            String userId,
+            String groupKey,
+            String type,
+            String organizerId,
+            String organizerName,
+            String eventTitle,
+            String actorName,
+            Map<String, String> variables,
+            BiFunction<Integer, List<String>, GroupedContent> formatter
+    ) {
+        return publishAggregatedEvent(
+                eventId, userId, groupKey, type, organizerId, organizerName, eventTitle, actorName,
+                variables, NotificationVisibility.PUBLIC, formatter);
+    }
+
+    default NotificationResponse publishAggregatedEvent(
+            String eventId,
+            String userId,
+            String groupKey,
+            String type,
+            String organizerId,
+            String organizerName,
+            String eventTitle,
+            String actorName,
+            Map<String, String> variables,
+            NotificationVisibility visibility,
+            BiFunction<Integer, List<String>, GroupedContent> formatter
+    ) {
+        List<String> actors = actorName == null || actorName.isBlank() ? List.of() : List.of(actorName);
+        GroupedContent content = formatter.apply(1, actors);
+        return publishDirectEvent(eventId, userId, type, content.title(), content.message(), null, visibility);
     }
 }
 

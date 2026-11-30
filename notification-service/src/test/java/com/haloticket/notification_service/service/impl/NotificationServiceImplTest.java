@@ -14,10 +14,13 @@ import com.haloticket.notification_service.dto.response.NotificationTemplateResp
 import com.haloticket.notification_service.entity.Notification;
 import com.haloticket.notification_service.entity.NotificationTemplate;
 import com.haloticket.notification_service.event.NotificationEvent;
+import com.haloticket.notification_service.enums.InboxCategory;
 import com.haloticket.notification_service.enums.NotificationChannel;
+import com.haloticket.notification_service.enums.NotificationSource;
 import com.haloticket.notification_service.enums.NotificationStatus;
 import com.haloticket.notification_service.enums.NotificationTemplateStatus;
 import com.haloticket.notification_service.enums.NotificationType;
+import com.haloticket.notification_service.enums.NotificationVisibility;
 import com.haloticket.notification_service.repository.NotificationRepository;
 import com.haloticket.notification_service.repository.NotificationTemplateRepository;
 import org.junit.jupiter.api.Test;
@@ -34,7 +37,10 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.haloticket.notification_service.exception.NotificationException;
+import com.haloticket.notification_service.service.NotificationService.GroupedContent;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -183,5 +189,53 @@ class NotificationServiceImplTest {
 
         assertThat(response.getUserId()).isEqualTo("customer-1");
         assertThat(response.getRecipientEmail()).isEqualTo("buyer@example.com");
+    }
+
+    @Test
+    void publishDirectEventScopesStaffVisibilityAsOrganizerAndRoutesToStaffTopic() {
+        when(directory.canonicalIdOrAlias("org-user")).thenReturn("u-org");
+        when(notificationRepository.insert(any(Notification.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        NotificationResponse staff = notificationService.publishDirectEvent(
+                "blog:APPROVED:post-1", "org-user", "BLOG_APPROVED", "Đã duyệt", "Bài viết đã duyệt",
+                "{\"organizerId\":\"org-1\"}", NotificationVisibility.STAFF);
+
+        assertThat(staff.getVisibility()).isEqualTo(NotificationVisibility.STAFF);
+        assertThat(staff.getSource()).isEqualTo(NotificationSource.ORGANIZER);
+        verify(messaging).convertAndSend(eq("/topic/staff-notifications/u-org"), any(NotificationResponse.class));
+
+        NotificationResponse legacyPublic = notificationService.publishDirectEvent(
+                "blog:PUBLISHED:post-1", "org-user", "BLOG_PUBLISHED", "Xuất bản", "Bài viết mới", "{}");
+        assertThat(legacyPublic.getVisibility()).isEqualTo(NotificationVisibility.PUBLIC);
+        assertThat(legacyPublic.getSource()).isEqualTo(NotificationSource.HALOTICKET);
+        verify(messaging).convertAndSend(eq("/topic/user-notifications/u-org"), any(NotificationResponse.class));
+    }
+
+    @Test
+    void publishAggregatedEventForwardsVisibilityAndRoutesStaffToStaffTopic() {
+        when(directory.canonicalIdOrAlias("org-user")).thenReturn("u-org");
+        Notification stored = Notification.builder()
+                .id("agg-1")
+                .userId("u-org")
+                .type("REVIEW_CREATED")
+                .inboxCategory(InboxCategory.INTERACTION)
+                .visibility(NotificationVisibility.STAFF)
+                .source(NotificationSource.ORGANIZER)
+                .aggregatedCount(1)
+                .build();
+        when(updates.publishOrAggregate(
+                eq("ev-1"), eq("u-org"), eq("REVIEW_CREATED:ev-101"), eq("REVIEW_CREATED"),
+                eq(InboxCategory.INTERACTION), eq("org-1"), eq("Halo"), eq("Show"), eq("Minh"),
+                any(), any(), eq(NotificationVisibility.STAFF), any()))
+                .thenReturn(new NotificationUpdates.AggregateResult(stored, true));
+
+        NotificationResponse response = notificationService.publishAggregatedEvent(
+                "ev-1", "org-user", "REVIEW_CREATED:ev-101", "REVIEW_CREATED",
+                "org-1", "Halo", "Show", "Minh", Map.of(), NotificationVisibility.STAFF,
+                (count, actors) -> new GroupedContent("T", "M"));
+
+        assertThat(response.getVisibility()).isEqualTo(NotificationVisibility.STAFF);
+        assertThat(response.getSource()).isEqualTo(NotificationSource.ORGANIZER);
+        verify(messaging).convertAndSend(eq("/topic/staff-notifications/u-org"), any(NotificationResponse.class));
     }
 }
