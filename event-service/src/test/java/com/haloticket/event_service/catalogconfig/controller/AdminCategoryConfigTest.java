@@ -34,6 +34,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
  * What the platform admin's category and homepage endpoints do (H2, real security chain): duplicates are refused, the order is
  * saved in one call and read back sorted, and a refused banner list leaves the stored one untouched.
  */
+@org.springframework.test.context.ActiveProfiles("h2test")
 @SpringBootTest(properties = {
         "spring.datasource.url=jdbc:h2:mem:categoryconfig;MODE=PostgreSQL;DB_CLOSE_DELAY=-1",
         "spring.datasource.driver-class-name=org.h2.Driver",
@@ -43,6 +44,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
         "spring.sql.init.mode=never",
         "eureka.client.enabled=false",
         "spring.cloud.discovery.enabled=false",
+        "interaction.mongo.initialize=false",
         "spring.security.oauth2.resourceserver.jwt.issuer-uri=https://issuer.example",
         "spring.security.oauth2.resourceserver.jwt.jwk-set-uri=https://issuer.example/jwks"
 })

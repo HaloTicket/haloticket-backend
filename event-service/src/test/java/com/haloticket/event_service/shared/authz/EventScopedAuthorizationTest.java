@@ -45,13 +45,19 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * The event-scoped authorization matrix, on the real security filter chain, the real permission function and real
- * repositories (H2). Only the other services and the business services behind the controllers are replaced.
+ * The event-scoped authorization matrix, on the real security filter chain, the
+ * real permission function and real
+ * repositories (H2). Only the other services and the business services behind
+ * the controllers are replaced.
  *
- * People (Keycloak subject "kc-x" is the token's subject; user-service says their id is "u-x", a different value):
- * owner-a, admin-a, mgr-a, chk-a (active in event A), rev-a (REVOKED in A), owner-b (owner of B), cross (check-in in A and
- * owner of B), stranger (in no event), root (ROLE_ADMIN of the platform), and nobody (anonymous).
+ * People (Keycloak subject "kc-x" is the token's subject; user-service says
+ * their id is "u-x", a different value):
+ * owner-a, admin-a, mgr-a, chk-a (active in event A), rev-a (REVOKED in A),
+ * owner-b (owner of B), cross (check-in in A and
+ * owner of B), stranger (in no event), root (ROLE_ADMIN of the platform), and
+ * nobody (anonymous).
  */
+@org.springframework.test.context.ActiveProfiles("h2test")
 @SpringBootTest(properties = {
         "spring.datasource.url=jdbc:h2:mem:eventscope;MODE=PostgreSQL;DB_CLOSE_DELAY=-1",
         "spring.datasource.driver-class-name=org.h2.Driver",
@@ -61,26 +67,40 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "spring.sql.init.mode=never",
         "eureka.client.enabled=false",
         "spring.cloud.discovery.enabled=false",
+        "interaction.mongo.initialize=false",
         "spring.security.oauth2.resourceserver.jwt.issuer-uri=https://issuer.example",
         "spring.security.oauth2.resourceserver.jwt.jwk-set-uri=https://issuer.example/jwks"
 })
 @AutoConfigureMockMvc
 class EventScopedAuthorizationTest {
 
-    @Autowired MockMvc mvc;
-    @Autowired EventRepository events;
-    @Autowired StaffAssignmentRepository assignments;
-    @Autowired JwtRoleConverter converter;
-    @Autowired CallerIds callerIds;
-    @Autowired EventService eventService;
-    @Autowired EventOrganizerRepository organizers;
+    @Autowired
+    MockMvc mvc;
+    @Autowired
+    EventRepository events;
+    @Autowired
+    StaffAssignmentRepository assignments;
+    @Autowired
+    JwtRoleConverter converter;
+    @Autowired
+    CallerIds callerIds;
+    @Autowired
+    EventService eventService;
+    @Autowired
+    EventOrganizerRepository organizers;
 
-    // the startup seeders target PostgreSQL and the dev data; the test builds its own rows
-    @MockitoBean DataInitializer dataInitializer;
-    @MockitoBean DatabaseSchemaInitializer schemaInitializer;
-    @MockitoBean UserServiceClient users;
-    @MockitoBean EventAnalyticsService analytics;
-    @MockitoBean VoucherService vouchers;
+    // the startup seeders target PostgreSQL and the dev data; the test builds its
+    // own rows
+    @MockitoBean
+    DataInitializer dataInitializer;
+    @MockitoBean
+    DatabaseSchemaInitializer schemaInitializer;
+    @MockitoBean
+    UserServiceClient users;
+    @MockitoBean
+    EventAnalyticsService analytics;
+    @MockitoBean
+    VoucherService vouchers;
 
     String a;
     String b;
@@ -93,7 +113,8 @@ class EventScopedAuthorizationTest {
         events.deleteAll();
         organizers.deleteAll();
         callerIds.clear();
-        // user-service maps the token's subject ("kc-x") to a different id ("u-x"); the token string carries the subject
+        // user-service maps the token's subject ("kc-x") to a different id ("u-x"); the
+        // token string carries the subject
         when(users.getOrganizerEligibility(anyString())).thenAnswer(call -> {
             String subject = call.getArgument(0, String.class);
             return new OrganizerEligibilityResponse(true, "u-" + subject.replaceFirst("^kc-", ""), null, null);
@@ -108,22 +129,26 @@ class EventScopedAuthorizationTest {
         member(eventA, "u-chk-a", StaffRole.CHECKIN_STAFF, StaffAssignmentStatus.ACTIVE);
         member(eventA, "u-rev-a", StaffRole.MANAGER, StaffAssignmentStatus.REVOKED);
         member(eventA, "u-cross", StaffRole.CHECKIN_STAFF, StaffAssignmentStatus.ACTIVE);
-        // a Keycloak-id-shaped value stored as a user id: whoever has that SUBJECT must not inherit it
+        // a Keycloak-id-shaped value stored as a user id: whoever has that SUBJECT must
+        // not inherit it
         assignmentOfStrangerInA = member(eventA, "kc-victim", StaffRole.OWNER, StaffAssignmentStatus.ACTIVE);
         member(eventB, "u-owner-b", StaffRole.OWNER, StaffAssignmentStatus.ACTIVE);
         assignmentOfB = member(eventB, "u-cross", StaffRole.OWNER, StaffAssignmentStatus.ACTIVE);
         when(vouchers.eventIdOf("voucher-a")).thenReturn(a);
         when(vouchers.eventIdOf("voucher-b")).thenReturn(b);
-        when(vouchers.getVouchersByEventId(anyString())).thenAnswer(call -> List.of(VoucherResponse.builder().id("v").code("SECRET10").build()));
+        when(vouchers.getVouchersByEventId(anyString()))
+                .thenAnswer(call -> List.of(VoucherResponse.builder().id("v").code("SECRET10").build()));
         when(analytics.getEventAnalytics(anyString(), anyString())).thenReturn(null);
     }
 
     private String member(Event event, String userId, StaffRole role, StaffAssignmentStatus status) {
-        return assignments.save(StaffAssignment.builder().event(event).userId(userId).role(role).status(status).build()).getId();
+        return assignments.save(StaffAssignment.builder().event(event).userId(userId).role(role).status(status).build())
+                .getId();
     }
 
     private MockHttpServletRequestBuilder as(MockHttpServletRequestBuilder request, String who) {
-        if (who == null) return request;
+        if (who == null)
+            return request;
         Jwt jwt = Jwt.withTokenValue("kc-" + who).header("alg", "none").subject("kc-" + who)
                 .claim("roles", who.equals("root") ? List.of("ROLE_USER", "ROLE_ADMIN") : List.of("ROLE_USER")).build();
         return request.with(authentication(converter.convert(jwt))).header("Authorization", "kc-" + who);
@@ -133,26 +158,33 @@ class EventScopedAuthorizationTest {
         try {
             return mvc.perform(as(request, who)).andReturn().getResponse().getStatus();
         } catch (jakarta.servlet.ServletException businessFailure) {
-            return 500; // authorization let the call through and the business code then refused the empty body
+            return 500; // authorization let the call through and the business code then refused the
+                        // empty body
         }
     }
 
-    // --- what the function says ------------------------------------------------------------------------------------------
+    // --- what the function says
+    // ------------------------------------------------------------------------------------------
 
     @Test
     void myAccessListsTheRoleAndThePermissionsOfEachMember() throws Exception {
         mvc.perform(as(get("/api/events/" + a + "/members/my-access"), "owner-a")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.role").value("OWNER")).andExpect(jsonPath("$.permissions[?(@ == 'FINANCE')]").exists())
+                .andExpect(jsonPath("$.role").value("OWNER"))
+                .andExpect(jsonPath("$.permissions[?(@ == 'FINANCE')]").exists())
                 .andExpect(jsonPath("$.userId").value("u-owner-a")); // the user-service id, not the subject
-        mvc.perform(as(get("/api/events/" + a + "/members/my-access"), "admin-a")).andExpect(jsonPath("$.role").value("ADMIN"))
+        mvc.perform(as(get("/api/events/" + a + "/members/my-access"), "admin-a"))
+                .andExpect(jsonPath("$.role").value("ADMIN"))
                 .andExpect(jsonPath("$.permissions[?(@ == 'FINANCE')]").doesNotExist())
                 .andExpect(jsonPath("$.permissions[?(@ == 'EVENT_EDIT')]").exists());
-        mvc.perform(as(get("/api/events/" + a + "/members/my-access"), "mgr-a")).andExpect(jsonPath("$.role").value("MANAGER"))
+        mvc.perform(as(get("/api/events/" + a + "/members/my-access"), "mgr-a"))
+                .andExpect(jsonPath("$.role").value("MANAGER"))
                 .andExpect(jsonPath("$.permissions[?(@ == 'ORDERS_VIEW')]").exists())
                 .andExpect(jsonPath("$.permissions[?(@ == 'EVENT_EDIT')]").doesNotExist());
-        mvc.perform(as(get("/api/events/" + a + "/members/my-access"), "chk-a")).andExpect(jsonPath("$.role").value("CHECKIN_STAFF"))
+        mvc.perform(as(get("/api/events/" + a + "/members/my-access"), "chk-a"))
+                .andExpect(jsonPath("$.role").value("CHECKIN_STAFF"))
                 .andExpect(jsonPath("$.permissions.length()").value(2));
-        mvc.perform(as(get("/api/events/" + a + "/members/my-access"), "root")).andExpect(jsonPath("$.platformAdmin").value(true))
+        mvc.perform(as(get("/api/events/" + a + "/members/my-access"), "root"))
+                .andExpect(jsonPath("$.platformAdmin").value(true))
                 .andExpect(jsonPath("$.permissions[?(@ == 'FINANCE')]").exists());
     }
 
@@ -160,7 +192,8 @@ class EventScopedAuthorizationTest {
     void aRemovedMemberAndAStrangerHaveNoPermissionsAndNoRole() throws Exception {
         for (String who : List.of("rev-a", "stranger", "owner-b")) {
             mvc.perform(as(get("/api/events/" + a + "/members/my-access"), who)).andExpect(status().isOk())
-                    .andExpect(jsonPath("$.permissions.length()").value(0)).andExpect(jsonPath("$.role").doesNotExist());
+                    .andExpect(jsonPath("$.permissions.length()").value(0))
+                    .andExpect(jsonPath("$.role").doesNotExist());
             assertThat(codeOf(get("/api/events/" + a + "/members/my-role"), who)).as("my-role " + who).isEqualTo(403);
         }
         assertThat(codeOf(get("/api/events/" + a + "/members/my-role"), "mgr-a")).isEqualTo(200);
@@ -168,9 +201,12 @@ class EventScopedAuthorizationTest {
 
     @Test
     void theSubjectIsNeverComparedWithTheAssignmentTable() throws Exception {
-        // "kc-victim" is stored in event A as an OWNER user id. A caller whose token SUBJECT is "kc-victim" is the person
-        // user-service calls "u-victim": they own nothing, although their subject equals a stored value.
-        mvc.perform(as(get("/api/events/" + a + "/members/my-access"), "victim")).andExpect(jsonPath("$.userId").value("u-victim"))
+        // "kc-victim" is stored in event A as an OWNER user id. A caller whose token
+        // SUBJECT is "kc-victim" is the person
+        // user-service calls "u-victim": they own nothing, although their subject
+        // equals a stored value.
+        mvc.perform(as(get("/api/events/" + a + "/members/my-access"), "victim"))
+                .andExpect(jsonPath("$.userId").value("u-victim"))
                 .andExpect(jsonPath("$.permissions.length()").value(0));
     }
 
@@ -180,16 +216,22 @@ class EventScopedAuthorizationTest {
         assertThat(codeOf(get("/api/events/" + a + "/members/my-access"), null)).isIn(400, 401);
     }
 
-    // --- one permission at a time, for event A ---------------------------------------------------------------------------
+    // --- one permission at a time, for event A
+    // ---------------------------------------------------------------------------
 
-    private void expectGrantedOnlyTo(String path, List<String> allowed, MockHttpServletRequestBuilder... unused) throws Exception {
-        for (String who : List.of("owner-a", "admin-a", "mgr-a", "chk-a", "rev-a", "stranger", "owner-b", "cross", "root")) {
+    private void expectGrantedOnlyTo(String path, List<String> allowed, MockHttpServletRequestBuilder... unused)
+            throws Exception {
+        for (String who : List.of("owner-a", "admin-a", "mgr-a", "chk-a", "rev-a", "stranger", "owner-b", "cross",
+                "root")) {
             // "cross" is a check-in member of A and the owner of B
             int code = codeOf(get(path), who);
-            if (allowed.contains(who)) assertThat(code).as(path + " for " + who).isEqualTo(200);
-            else assertThat(code).as(path + " for " + who).isEqualTo(403);
+            if (allowed.contains(who))
+                assertThat(code).as(path + " for " + who).isEqualTo(200);
+            else
+                assertThat(code).as(path + " for " + who).isEqualTo(403);
         }
-        assertThat(codeOf(get(path), null)).as(path + " anonymous").isIn(400, 401); // 400: no Authorization header; the gateway answers 401 first
+        assertThat(codeOf(get(path), null)).as(path + " anonymous").isIn(400, 401); // 400: no Authorization header; the
+                                                                                    // gateway answers 401 first
     }
 
     @Test
@@ -211,84 +253,112 @@ class EventScopedAuthorizationTest {
     void theSameCallsOnTheOtherEventAreRefusedToTheMembersOfA() throws Exception {
         for (String who : List.of("owner-a", "admin-a", "mgr-a", "chk-a")) {
             assertThat(codeOf(get("/api/events/" + b + "/members"), who)).as("members of B for " + who).isEqualTo(403);
-            assertThat(codeOf(get("/api/events/" + b + "/analytics"), who)).as("analytics of B for " + who).isEqualTo(403);
-            assertThat(codeOf(get("/api/events/" + b + "/transfer-settings"), who)).as("settings of B for " + who).isEqualTo(403);
+            assertThat(codeOf(get("/api/events/" + b + "/analytics"), who)).as("analytics of B for " + who)
+                    .isEqualTo(403);
+            assertThat(codeOf(get("/api/events/" + b + "/transfer-settings"), who)).as("settings of B for " + who)
+                    .isEqualTo(403);
         }
-        // the person who is both: check-in staff of A (no analytics) and owner of B (everything)
+        // the person who is both: check-in staff of A (no analytics) and owner of B
+        // (everything)
         assertThat(codeOf(get("/api/events/" + a + "/analytics"), "cross")).isEqualTo(403);
         assertThat(codeOf(get("/api/events/" + b + "/analytics"), "cross")).isEqualTo(200);
     }
 
-    // --- vouchers -----------------------------------------------------------------------------------------------------------
+    // --- vouchers
+    // -----------------------------------------------------------------------------------------------------------
 
     @Test
     void vouchersAreManagedByOwnerAndAdminOfTheEventOnly() throws Exception {
         String body = "{\"title\":\"t\"}";
         for (String who : List.of("owner-a", "admin-a")) {
-            assertThat(codeOf(post("/api/events/" + a + "/vouchers").contentType(MediaType.APPLICATION_JSON).content(body), who))
+            assertThat(codeOf(
+                    post("/api/events/" + a + "/vouchers").contentType(MediaType.APPLICATION_JSON).content(body), who))
                     .as("create by " + who).isEqualTo(201);
         }
         for (String who : List.of("mgr-a", "chk-a", "rev-a", "stranger", "owner-b")) {
-            assertThat(codeOf(post("/api/events/" + a + "/vouchers").contentType(MediaType.APPLICATION_JSON).content(body), who))
+            assertThat(codeOf(
+                    post("/api/events/" + a + "/vouchers").contentType(MediaType.APPLICATION_JSON).content(body), who))
                     .as("create by " + who).isEqualTo(403);
         }
-        assertThat(codeOf(post("/api/events/" + a + "/vouchers").contentType(MediaType.APPLICATION_JSON).content(body), null)).isEqualTo(401);
+        assertThat(codeOf(post("/api/events/" + a + "/vouchers").contentType(MediaType.APPLICATION_JSON).content(body),
+                null)).isEqualTo(401);
     }
 
     @Test
     void aVoucherOfAnotherEventCannotBeChangedWithAnIdFromYourOwn() throws Exception {
         String body = "{}";
         // owner-a may change voucher-a, not voucher-b; owner-b the other way round
-        assertThat(codeOf(put("/api/events/vouchers/voucher-a").contentType(MediaType.APPLICATION_JSON).content(body), "owner-a")).isEqualTo(200);
-        assertThat(codeOf(put("/api/events/vouchers/voucher-b").contentType(MediaType.APPLICATION_JSON).content(body), "owner-a")).isEqualTo(403);
+        assertThat(codeOf(put("/api/events/vouchers/voucher-a").contentType(MediaType.APPLICATION_JSON).content(body),
+                "owner-a")).isEqualTo(200);
+        assertThat(codeOf(put("/api/events/vouchers/voucher-b").contentType(MediaType.APPLICATION_JSON).content(body),
+                "owner-a")).isEqualTo(403);
         assertThat(codeOf(delete("/api/events/vouchers/voucher-b"), "owner-a")).isEqualTo(403);
         assertThat(codeOf(delete("/api/events/vouchers/voucher-b"), "owner-b")).isEqualTo(204);
     }
 
     @Test
     void voucherCodesAreShownOnlyToThoseWhoRunTheVouchers() throws Exception {
-        mvc.perform(as(get("/api/events/" + a + "/vouchers"), "owner-a")).andExpect(jsonPath("$[0].code").value("SECRET10"));
+        mvc.perform(as(get("/api/events/" + a + "/vouchers"), "owner-a"))
+                .andExpect(jsonPath("$[0].code").value("SECRET10"));
         for (String who : List.of("mgr-a", "stranger", "owner-b", "rev-a")) {
-            mvc.perform(as(get("/api/events/" + a + "/vouchers"), who)).andExpect(status().isOk()).andExpect(jsonPath("$[0].code").doesNotExist());
+            mvc.perform(as(get("/api/events/" + a + "/vouchers"), who)).andExpect(status().isOk())
+                    .andExpect(jsonPath("$[0].code").doesNotExist());
         }
-        mvc.perform(get("/api/events/" + a + "/vouchers")).andExpect(status().isOk()).andExpect(jsonPath("$[0].code").doesNotExist());
+        mvc.perform(get("/api/events/" + a + "/vouchers")).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].code").doesNotExist());
     }
 
-    // --- members ------------------------------------------------------------------------------------------------------------
+    // --- members
+    // ------------------------------------------------------------------------------------------------------------
 
     @Test
     void anAssignmentOfAnotherEventIsNotFoundThroughThisEventsPath() throws Exception {
-        // owner-a owns A; assignmentOfB belongs to B. Changing, revoking or removing it through /A/ must not work.
-        assertThat(codeOf(put("/api/events/" + a + "/members/" + assignmentOfB + "/role").param("newRole", "MANAGER"), "owner-a")).isEqualTo(404);
-        assertThat(codeOf(put("/api/events/" + a + "/members/" + assignmentOfB + "/status").param("newStatus", "REVOKED"), "owner-a")).isEqualTo(404);
+        // owner-a owns A; assignmentOfB belongs to B. Changing, revoking or removing it
+        // through /A/ must not work.
+        assertThat(codeOf(put("/api/events/" + a + "/members/" + assignmentOfB + "/role").param("newRole", "MANAGER"),
+                "owner-a")).isEqualTo(404);
+        assertThat(
+                codeOf(put("/api/events/" + a + "/members/" + assignmentOfB + "/status").param("newStatus", "REVOKED"),
+                        "owner-a"))
+                .isEqualTo(404);
         assertThat(codeOf(delete("/api/events/" + a + "/members/" + assignmentOfB), "owner-a")).isEqualTo(404);
         assertThat(assignments.findById(assignmentOfB)).isPresent();
-        assertThat(assignments.findById(assignmentOfB).orElseThrow().getStatus()).isEqualTo(StaffAssignmentStatus.ACTIVE);
+        assertThat(assignments.findById(assignmentOfB).orElseThrow().getStatus())
+                .isEqualTo(StaffAssignmentStatus.ACTIVE);
     }
 
     @Test
     void managersAndCheckInStaffCannotManageMembers() throws Exception {
         for (String who : List.of("mgr-a", "chk-a", "rev-a", "stranger", "owner-b")) {
-            assertThat(codeOf(put("/api/events/" + a + "/members/" + assignmentOfStrangerInA + "/role").param("newRole", "MANAGER"), who))
+            assertThat(codeOf(put("/api/events/" + a + "/members/" + assignmentOfStrangerInA + "/role").param("newRole",
+                    "MANAGER"), who))
                     .as("role change by " + who).isEqualTo(403);
         }
     }
 
     @Test
     void anInvalidStatusIs400NotAServerError() throws Exception {
-        String own = assignments.findByEventId(a).stream().filter(m -> m.getUserId().equals("u-mgr-a")).findFirst().orElseThrow().getId();
-        assertThat(codeOf(put("/api/events/" + a + "/members/" + own + "/status").param("newStatus", "BANANA"), "owner-a")).isEqualTo(400);
-        assertThat(codeOf(put("/api/events/" + a + "/members/" + own + "/status").param("newStatus", "revoked"), "owner-a")).isEqualTo(200);
+        String own = assignments.findByEventId(a).stream().filter(m -> m.getUserId().equals("u-mgr-a")).findFirst()
+                .orElseThrow().getId();
+        assertThat(
+                codeOf(put("/api/events/" + a + "/members/" + own + "/status").param("newStatus", "BANANA"), "owner-a"))
+                .isEqualTo(400);
+        assertThat(codeOf(put("/api/events/" + a + "/members/" + own + "/status").param("newStatus", "revoked"),
+                "owner-a")).isEqualTo(200);
     }
 
     @Test
     void anAdminOfTheEventCannotTouchTheOwner() throws Exception {
-        String owner = assignments.findByEventId(a).stream().filter(m -> m.getUserId().equals("u-owner-a")).findFirst().orElseThrow().getId();
-        assertThat(codeOf(put("/api/events/" + a + "/members/" + owner + "/role").param("newRole", "MANAGER"), "admin-a")).isEqualTo(403);
+        String owner = assignments.findByEventId(a).stream().filter(m -> m.getUserId().equals("u-owner-a")).findFirst()
+                .orElseThrow().getId();
+        assertThat(
+                codeOf(put("/api/events/" + a + "/members/" + owner + "/role").param("newRole", "MANAGER"), "admin-a"))
+                .isEqualTo(403);
         assertThat(codeOf(delete("/api/events/" + a + "/members/" + owner), "admin-a")).isEqualTo(403);
     }
 
-    // --- my events -----------------------------------------------------------------------------------------------------------
+    // --- my events
+    // -----------------------------------------------------------------------------------------------------------
 
     @Test
     void myEventsListsOnlyEventsWhereTheMembershipIsActive() throws Exception {
@@ -300,13 +370,16 @@ class EventScopedAuthorizationTest {
     }
 
     private List<String> myEvents(String who) throws Exception {
-        String json = mvc.perform(as(get("/api/events/my-events"), who)).andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        String json = mvc.perform(as(get("/api/events/my-events"), who)).andExpect(status().isOk()).andReturn()
+                .getResponse().getContentAsString();
         List<String> ids = new java.util.ArrayList<>();
-        new com.fasterxml.jackson.databind.ObjectMapper().readTree(json).forEach(event -> ids.add(event.get("id").asText()));
+        new com.fasterxml.jackson.databind.ObjectMapper().readTree(json)
+                .forEach(event -> ids.add(event.get("id").asText()));
         return ids;
     }
 
-    // --- platform configuration -------------------------------------------------------------------------------------------------
+    // --- platform configuration
+    // -------------------------------------------------------------------------------------------------
 
     @Test
     void platformConfigurationCanBeChangedByThePlatformAdminOnly() throws Exception {
@@ -337,7 +410,8 @@ class EventScopedAuthorizationTest {
         assertThat(codeOf(get("/api/events/" + a + "/analytics"), "owner-a")).isEqualTo(503);
     }
 
-    // --- who owns an event comes from staff_assignments only ---------------------------------------------------------------
+    // --- who owns an event comes from staff_assignments only
+    // ---------------------------------------------------------------
 
     @Test
     void creatingDraftDoesNotAssignOwnerOrOperatingPermissions() throws Exception {
@@ -357,7 +431,8 @@ class EventScopedAuthorizationTest {
     @Test
     void aPersonWhoIsOnlyInTheOrganizerProfileHasNoPermissionAndNoEvents() throws Exception {
         com.haloticket.event_service.event.entity.EventOrganizer profile = organizers.save(
-                com.haloticket.event_service.event.entity.EventOrganizer.builder().userId("u-profile").name("Profile only").build());
+                com.haloticket.event_service.event.entity.EventOrganizer.builder().userId("u-profile")
+                        .name("Profile only").build());
         Event event = events.findById(a).orElseThrow();
         event.setOrganizers(new java.util.ArrayList<>(List.of(profile)));
         events.save(event);
@@ -376,7 +451,8 @@ class EventScopedAuthorizationTest {
     void aPlatformAdminPassesOnAnEventThatHasNoAssignmentAtAll() throws Exception {
         String lonely = events.save(Event.builder().title("No owner row").build()).getId();
         mvc.perform(as(get("/api/events/" + lonely + "/members/my-access"), "root")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.platformAdmin").value(true)).andExpect(jsonPath("$.permissions[?(@ == 'EVENT_EDIT')]").exists());
+                .andExpect(jsonPath("$.platformAdmin").value(true))
+                .andExpect(jsonPath("$.permissions[?(@ == 'EVENT_EDIT')]").exists());
         assertThat(codeOf(get("/api/events/" + lonely + "/members"), "root")).isEqualTo(200);
         assertThat(codeOf(get("/api/events/" + lonely + "/analytics"), "root")).isEqualTo(200);
         assertThat(codeOf(get("/api/events/" + lonely + "/members"), "stranger")).isEqualTo(403);

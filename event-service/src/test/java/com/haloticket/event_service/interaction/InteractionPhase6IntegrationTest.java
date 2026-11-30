@@ -37,6 +37,7 @@ import com.haloticket.event_service.shared.config.JwtRoleConverter;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -76,6 +77,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * Kiểm thử tích hợp Phase 6: Presigned S3 & owner-bound review media, Kafka outbox & publisher,
  * Redis cache-aside + eviction và Redis rate limiting (HTTP 429).
  */
+@EnabledIfEnvironmentVariable(named = "INTERACTION_TEST_MONGODB_URI", matches = ".+")
 @SpringBootTest(properties = {
         "spring.datasource.url=jdbc:h2:mem:interactionp6;MODE=PostgreSQL;DB_CLOSE_DELAY=-1",
         "spring.datasource.driver-class-name=org.h2.Driver",
