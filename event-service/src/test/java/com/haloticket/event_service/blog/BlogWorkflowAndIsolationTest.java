@@ -60,6 +60,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * cô lập phiên bản đã duyệt khi có bản nháp/chờ duyệt/từ chối, chống tranh chấp đồng thời & request cũ (409),
  * quy tắc đọc công khai của Customer và kiểm soát media/taxonomy.
  */
+@org.springframework.test.context.ActiveProfiles("h2test")
 @SpringBootTest(properties = {
         "spring.datasource.url=jdbc:h2:mem:blogworkflow;MODE=PostgreSQL;DB_CLOSE_DELAY=-1",
         "spring.datasource.driver-class-name=org.h2.Driver",
@@ -72,6 +73,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "spring.cloud.discovery.enabled=false",
         "blog.seed-default-categories=false",
         "blog.cache.enabled=false",
+        "interaction.mongo.initialize=false",
         "blog.notification.outbox-poll-ms=600000",
         "spring.kafka.bootstrap-servers=127.0.0.1:1",
         "spring.kafka.listener.auto-startup=false",

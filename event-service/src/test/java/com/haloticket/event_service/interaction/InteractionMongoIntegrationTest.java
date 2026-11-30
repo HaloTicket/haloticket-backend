@@ -52,6 +52,7 @@ import com.haloticket.event_service.shared.config.JwtRoleConverter;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -81,6 +82,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /**
  * Kiểm thử tích hợp Phase 2 (PostgreSQL H2 + MongoDB thật cục bộ với DB test tách biệt được dọn sạch sau test).
  */
+@EnabledIfEnvironmentVariable(named = "INTERACTION_TEST_MONGODB_URI", matches = ".+")
 @SpringBootTest(properties = {
         "spring.datasource.url=jdbc:h2:mem:interactionp2;MODE=PostgreSQL;DB_CLOSE_DELAY=-1",
         "spring.datasource.driver-class-name=org.h2.Driver",

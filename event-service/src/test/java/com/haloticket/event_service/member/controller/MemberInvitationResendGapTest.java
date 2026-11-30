@@ -56,6 +56,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * People: owner-a, admin-a, mgr-a, chk-a (active in event A), invitee (an account that has not been in event A), stranger.
  * The token handed out by the service is read from the notification it publishes, like the notification service does.
  */
+@org.springframework.test.context.ActiveProfiles("h2test")
 @SpringBootTest(properties = {
         "spring.datasource.url=jdbc:h2:mem:memberinvitegap;MODE=PostgreSQL;DB_CLOSE_DELAY=-1",
         "spring.datasource.driver-class-name=org.h2.Driver",
@@ -65,6 +66,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "spring.sql.init.mode=never",
         "eureka.client.enabled=false",
         "spring.cloud.discovery.enabled=false",
+        "interaction.mongo.initialize=false",
         "spring.security.oauth2.resourceserver.jwt.issuer-uri=https://issuer.example",
         "spring.security.oauth2.resourceserver.jwt.jwk-set-uri=https://issuer.example/jwks",
         "member.invitation.max-per-event-per-day=50",
