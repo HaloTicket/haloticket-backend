@@ -11,5 +11,5 @@ import java.time.LocalDateTime;
  */
 public record BlogDomainEvent(Type type, String postId, String slug, String revisionId, String actorId, String ownerUserId,
                               String authorType, String reason, LocalDateTime at) {
-    public enum Type { SUBMITTED, WITHDRAWN, APPROVED, REJECTED, PUBLISHED, UNPUBLISHED, FEATURED_CHANGED, TAXONOMY_CHANGED }
+    public enum Type { SUBMITTED, WITHDRAWN, APPROVED, REJECTED, PUBLISHED, UNPUBLISHED, RESTORED, FEATURED_CHANGED, TAXONOMY_CHANGED }
 }

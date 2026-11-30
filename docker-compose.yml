@@ -324,6 +324,7 @@ services:
       <<: [*environment, *event-scope]
       SERVER_PORT: "8082"
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/event_db
+      EVENT_MONGODB_URI: ${EVENT_MONGODB_URI:-mongodb://mongodb:27017/${EVENT_MONGODB_DATABASE:-haloticket_interactions}?replicaSet=${MONGO_REPLICA_SET:-haloticket}}
       MEMBER_INVITATION_TTL_HOURS: ${MEMBER_INVITATION_TTL_HOURS:-48}
       MEMBER_INVITATION_MAX_PER_EVENT_PER_DAY: ${MEMBER_INVITATION_MAX_PER_EVENT_PER_DAY:-20}
       MEMBER_INVITATION_RESEND_MIN_SECONDS: ${MEMBER_INVITATION_RESEND_MIN_SECONDS:-60}
@@ -332,6 +333,8 @@ services:
       KEYCLOAK_JWK_SET_URI: http://keycloak:8080/realms/${KEYCLOAK_REALM:-haloticket-realm}/protocol/openid-connect/certs
     depends_on:
       <<: *dependencies
+      mongodb:
+        condition: service_healthy
 
   ticket-service:
     <<: *runtime

@@ -156,7 +156,7 @@ public class SecurityConfig {
                     exchange.pathMatchers("/api/admin/blog/**").access(SecurityConfig::adminOnly)
                             .pathMatchers("/api/organizer/blog/**").authenticated()
                             .pathMatchers(HttpMethod.GET, "/api/blog/categories", "/api/blog/tags", "/api/blog/posts",
-                                    "/api/blog/posts/*").permitAll()
+                                    "/api/blog/posts/*", "/api/blog/posts/*/comments").permitAll()
                             .pathMatchers(HttpMethod.POST, "/api/blog/posts/*/views").permitAll()
                             .pathMatchers("/api/blog/**").authenticated();
                     // Các route /api/organizer/** chỉ yêu cầu đăng nhập ở gateway.
@@ -177,8 +177,16 @@ public class SecurityConfig {
                     }
                     exchange.pathMatchers(HttpMethod.POST, "/api/events/*/view", "/api/events/search-log").permitAll()
                             .pathMatchers(HttpMethod.GET, "/api/events/*/analytics", "/api/events/my-events", "/api/events/organizer-profile",
-                                    "/api/events/*/members", "/api/events/*/members/**", "/api/events/*/transfer-settings").authenticated()
-                            .pathMatchers(HttpMethod.GET, "/api/events", "/api/events/**").permitAll()
+                                    "/api/events/*/members", "/api/events/*/members/**", "/api/events/*/transfer-settings",
+                                    "/api/events/*/review-eligibility").authenticated()
+                            .pathMatchers("/api/organizers/*/follow").authenticated()
+                            .pathMatchers(HttpMethod.GET, "/api/events", "/api/events/**", "/api/organizers/**").permitAll()
+                            .pathMatchers("/api/organizer/organizations", "/api/organizer/organizations/**").authenticated()
+                            .pathMatchers("/api/me/reviews", "/api/me/reviews/**", "/api/reviews/**",
+                                    "/api/comments", "/api/comments/**", "/api/interactions/**",
+                                    "/api/organizer/reviews", "/api/organizer/reviews/**",
+                                    "/api/organizer/events/*/reviews", "/api/organizer/events/*/questions",
+                                    "/api/organizer/questions/**").authenticated()
                             .pathMatchers("/api/events/**").authenticated()
                             .pathMatchers("/api/tickets/checkin", "/api/tickets/checkin/**").authenticated()
                             .pathMatchers(HttpMethod.GET, "/api/tickets/**").permitAll()

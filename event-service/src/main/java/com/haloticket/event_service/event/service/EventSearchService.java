@@ -38,7 +38,7 @@ class EventSearchService {
      */
     List<EventResponse> getAllEvents() {
         return eventRepository.findPublicEvents().stream()
-                .map(responseMapper::toEventResponse)
+                .map(responseMapper::toEventSummary)
                 .collect(Collectors.toList());
     }
 

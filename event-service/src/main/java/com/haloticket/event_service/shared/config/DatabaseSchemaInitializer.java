@@ -30,6 +30,8 @@ public class DatabaseSchemaInitializer implements CommandLineRunner {
             "ALTER TABLE events ALTER COLUMN location_name TYPE TEXT;",
             "ALTER TABLE event_organizers ALTER COLUMN avatar_url TYPE TEXT;",
             "ALTER TABLE event_organizers ALTER COLUMN description TYPE TEXT;",
+            "ALTER TABLE event_organizers ALTER COLUMN cover_image TYPE TEXT;",
+            "ALTER TABLE event_organizers ALTER COLUMN contact_information TYPE TEXT;",
             "ALTER TABLE event_gallery ALTER COLUMN image_url TYPE TEXT;"
         };
 

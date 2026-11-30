@@ -17,6 +17,7 @@ import com.haloticket.notification_service.entity.AdminAnnouncement;
 import com.haloticket.notification_service.entity.AnnouncementRecipient;
 import com.haloticket.notification_service.entity.Notification;
 import com.haloticket.notification_service.entity.NotificationTemplate;
+import com.haloticket.notification_service.enums.InboxCategory;
 import com.haloticket.notification_service.enums.NotificationChannel;
 import com.haloticket.notification_service.enums.InboxChannel;
 import com.haloticket.notification_service.enums.NotificationVisibility;
@@ -24,6 +25,8 @@ import com.haloticket.notification_service.enums.AnnouncementCategory;
 import com.haloticket.notification_service.enums.NotificationSource;
 import com.haloticket.notification_service.enums.NotificationPriority;
 import com.haloticket.notification_service.enums.NotificationStatus;
+import com.haloticket.notification_service.event.BlogNotificationListener;
+import com.haloticket.notification_service.event.InteractionNotificationListener;
 import com.haloticket.notification_service.event.NotificationEvent;
 import com.haloticket.notification_service.repository.AnnouncementStore;
 import com.haloticket.notification_service.repository.NotificationRepository;
@@ -31,11 +34,13 @@ import com.haloticket.notification_service.repository.NotificationTemplateReposi
 import com.haloticket.notification_service.repository.NotificationUpdates;
 import com.haloticket.notification_service.service.AdminAnnouncementService;
 import com.haloticket.notification_service.service.AdminAnnouncementWorker;
+import com.haloticket.notification_service.service.NotificationService.GroupedContent;
 import com.haloticket.notification_service.service.OrganizerAnnouncementService;
 import com.haloticket.notification_service.service.OrganizerRecipients;
 import com.haloticket.notification_service.service.impl.NotificationServiceImpl;
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoClients;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.bson.Document;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -50,10 +55,12 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.Future;
 import java.util.concurrent.Executors;
 import java.util.stream.IntStream;
 
@@ -385,6 +392,275 @@ class NotificationMongoIntegrationTest {
         verify(stomp).convertAndSend(eq("/topic/staff-notifications/member"), any(Object.class));
         verify(stomp, never()).convertAndSend(eq("/topic/user-notifications/member"), any(Object.class));
         verifyNoInteractions(scanner);
+    }
+
+    @Test
+    void concurrentAggregationNeverLosesUpdatesAndReplayAfterMergeReadAndDeleteIsIdempotent() throws Exception {
+        when(directory.canonicalIdOrAlias("kc-author")).thenReturn("u-author");
+        int totalEvents = 20;
+        try (var calls = Executors.newVirtualThreadPerTaskExecutor()) {
+            List<Future<com.haloticket.notification_service.dto.response.NotificationResponse>> futures = IntStream.range(0, totalEvents)
+                    .mapToObj(i -> calls.submit(() -> notifications.publishAggregatedEvent(
+                            "like-evt-" + i,
+                            "kc-author",
+                            "BLOG_COMMENT_LIKED:c-1",
+                            "BLOG_COMMENT_LIKED",
+                            "org-1",
+                            "Halo Live",
+                            "Hậu trường",
+                            "Actor-" + (i % 7),
+                            Map.of("postId", "p-1", "commentId", "c-1"),
+                            (count, actors) -> new GroupedContent(
+                                    "Có " + count + " lượt thích",
+                                    actors.size() + " người đã thích")
+                    )))
+                    .toList();
+            for (var future : futures) {
+                future.get();
+            }
+        }
+
+        assertThat(repository.count()).isEqualTo(1);
+        var grouped = repository.findAll().getFirst();
+        assertThat(grouped.getUserId()).isEqualTo("u-author");
+        assertThat(grouped.getGroupKey()).isEqualTo("BLOG_COMMENT_LIKED:c-1");
+        assertThat(grouped.getActiveGroup()).isTrue();
+        assertThat(grouped.getAggregatedCount()).isEqualTo(totalEvents);
+        assertThat(grouped.getAggregatedEventIds()).hasSize(totalEvents);
+        assertThat(grouped.getAggregatedActors()).hasSize(5);
+        assertThat(grouped.getInboxCategory()).isEqualTo(InboxCategory.INTERACTION);
+        assertThat(repository.findByAggregatedEventIdsContaining("like-evt-7")).isPresent();
+        verify(stomp, times(totalEvents)).convertAndSend(eq("/topic/user-notifications/u-author"), any(Object.class));
+
+        // 1. Replay after merge -> zero double-count, zero extra STOMP broadcast
+        reset(stomp);
+        var replayMerged = notifications.publishAggregatedEvent(
+                "like-evt-5", "kc-author", "BLOG_COMMENT_LIKED:c-1", "BLOG_COMMENT_LIKED",
+                "org-1", "Halo Live", "Hậu trường", "Actor-5", Map.of(),
+                (count, actors) -> new GroupedContent("T", "M"));
+        assertThat(replayMerged.getId()).isEqualTo(grouped.getId());
+        assertThat(replayMerged.getAggregatedCount()).isEqualTo(totalEvents);
+        verifyNoInteractions(stomp);
+
+        // 2. Mark read, replay same event -> stays read, zero double-count
+        assertThat(notifications.markAsRead(grouped.getId(), List.of("u-author")).getReadStatus()).isTrue();
+        var replayAfterRead = notifications.publishAggregatedEvent(
+                "like-evt-9", "kc-author", "BLOG_COMMENT_LIKED:c-1", "BLOG_COMMENT_LIKED",
+                "org-1", "Halo Live", "Hậu trường", "Actor-2", Map.of(),
+                (count, actors) -> new GroupedContent("T", "M"));
+        assertThat(replayAfterRead.getReadStatus()).isTrue();
+        assertThat(replayAfterRead.getAggregatedCount()).isEqualTo(totalEvents);
+        verifyNoInteractions(stomp);
+
+        // 3. New event after read -> updates same row & flips back to unread + broadcasts
+        var afterReadNew = notifications.publishAggregatedEvent(
+                "like-evt-20", "kc-author", "BLOG_COMMENT_LIKED:c-1", "BLOG_COMMENT_LIKED",
+                "org-1", "Halo Live", "Hậu trường", "Actor-New", Map.of(),
+                (count, actors) -> new GroupedContent("Có " + count + " lượt thích", "Updated"));
+        assertThat(afterReadNew.getId()).isEqualTo(grouped.getId());
+        assertThat(afterReadNew.getAggregatedCount()).isEqualTo(totalEvents + 1);
+        assertThat(afterReadNew.getReadStatus()).isFalse();
+        verify(stomp, times(1)).convertAndSend(eq("/topic/user-notifications/u-author"), any(Object.class));
+
+        // 4. Soft-delete, replay existing eventId -> zero resurrection
+        reset(stomp);
+        notifications.delete(grouped.getId(), List.of("u-author"));
+        var replayAfterDelete = notifications.publishAggregatedEvent(
+                "like-evt-20", "kc-author", "BLOG_COMMENT_LIKED:c-1", "BLOG_COMMENT_LIKED",
+                "org-1", "Halo Live", "Hậu trường", "Actor-New", Map.of(),
+                (count, actors) -> new GroupedContent("T", "M"));
+        assertThat(replayAfterDelete.getId()).isEqualTo(grouped.getId());
+        assertThat(notifications.getUserNotifications(List.of("u-author"))).isEmpty();
+        verifyNoInteractions(stomp);
+
+        // 5. New event after soft-delete -> starts fresh row, old stays deleted
+        var freshAfterDelete = notifications.publishAggregatedEvent(
+                "like-evt-21", "kc-author", "BLOG_COMMENT_LIKED:c-1", "BLOG_COMMENT_LIKED",
+                "org-1", "Halo Live", "Hậu trường", "FreshActor", Map.of(),
+                (count, actors) -> new GroupedContent("Lượt thích mới", "FreshActor"));
+        assertThat(freshAfterDelete.getId()).isNotEqualTo(grouped.getId());
+        assertThat(freshAfterDelete.getAggregatedCount()).isEqualTo(1);
+        assertThat(repository.count()).isEqualTo(2);
+        assertThat(notifications.getUserNotifications(List.of("u-author"))).hasSize(1);
+        verify(stomp, times(1)).convertAndSend(eq("/topic/user-notifications/u-author"), any(Object.class));
+
+        // 6. Window expiry (> 15 mins) -> closes expired slot and starts new row
+        mongo.updateFirst(id(freshAfterDelete.getId()),
+                Update.update("windowStartAt", Instant.now().minus(16, ChronoUnit.MINUTES)), Notification.class);
+        var afterExpiry = notifications.publishAggregatedEvent(
+                "like-evt-22", "kc-author", "BLOG_COMMENT_LIKED:c-1", "BLOG_COMMENT_LIKED",
+                "org-1", "Halo Live", "Hậu trường", "AfterWindow", Map.of(),
+                (count, actors) -> new GroupedContent("Cửa sổ mới", "AfterWindow"));
+        assertThat(afterExpiry.getId()).isNotEqualTo(freshAfterDelete.getId());
+        assertThat(afterExpiry.getAggregatedCount()).isEqualTo(1);
+        assertThat(repository.findById(freshAfterDelete.getId()).orElseThrow().getActiveGroup()).isNull();
+        assertThat(notifications.getUserNotifications(List.of("u-author"))).hasSize(2);
+    }
+
+    @Test
+    void paginatedInboxSupportsLegacyDocsCategoriesStatusOrganizerAndLiteralSearch() {
+        Instant now = Instant.now();
+        // Legacy docs without inboxCategory
+        repository.insert(Notification.builder().id("leg-event").userId("u-1").type("TICKETS_ISSUED")
+                .title("Vé [Concert] đã sẵn sàng").message("Đơn hàng #1").readStatus(null).createdAt(now.minusSeconds(50)).build());
+        repository.insert(Notification.builder().id("leg-fin").userId("u-1").type("PAYOUT_APPROVED")
+                .title("Chi trả thành công").message("Đã chuyển khoản").readStatus(true).createdAt(now.minusSeconds(40)).build());
+        repository.insert(Notification.builder().id("leg-blog").userId("u-1").type("BLOG_APPROVED")
+                .title("Bài viết được duyệt").message("Hậu trường").organizerId("org-1").organizerName("Halo Studio")
+                .readStatus(false).createdAt(now.minusSeconds(30)).build());
+        repository.insert(Notification.builder().id("leg-inter").userId("u-1").type("REVIEW_CREATED")
+                .title("Có đánh giá mới").message("5 sao").organizerId("org-1").organizerName("Halo Studio")
+                .readStatus(false).createdAt(now.minusSeconds(20)).build());
+        repository.insert(Notification.builder().id("leg-sys").userId("u-1").type(null)
+                .title("Bảo trì hệ thống").message("Thông báo").readStatus(true).createdAt(now.minusSeconds(10)).build());
+        // Deleted and staff items must not count in PUBLIC channel
+        repository.insert(Notification.builder().id("deleted-item").userId("u-1").type("BLOG_APPROVED")
+                .readStatus(false).createdAt(now).deletedAt(now).build());
+        repository.insert(Notification.builder().id("staff-item").userId("u-1").type("ORGANIZER_ANNOUNCEMENT")
+                .visibility(NotificationVisibility.STAFF).readStatus(false).createdAt(now).build());
+
+        var fullPage = notifications.getUserNotificationsPage(
+                List.of("u-1"), InboxChannel.PUBLIC, "ALL", null, null, null, 0, 2);
+        assertThat(fullPage.total()).isEqualTo(5);
+        assertThat(fullPage.totalPages()).isEqualTo(3);
+        assertThat(fullPage.unreadCount()).isEqualTo(3); // leg-event (null), leg-blog (false), leg-inter (false)
+        assertThat(fullPage.items()).extracting(NotificationResponse -> NotificationResponse.getId())
+                .containsExactly("leg-sys", "leg-inter");
+        assertThat(fullPage.countsByCategory()).containsEntry(InboxCategory.EVENT, 1L)
+                .containsEntry(InboxCategory.FINANCE, 1L)
+                .containsEntry(InboxCategory.BLOG, 1L)
+                .containsEntry(InboxCategory.INTERACTION, 1L)
+                .containsEntry(InboxCategory.SYSTEM, 1L);
+
+        assertThat(notifications.getUnreadCount(List.of("u-1"), InboxChannel.PUBLIC).unreadCount()).isEqualTo(3);
+
+        // Filter by category=EVENT (legacy doc with inboxCategory==null)
+        var eventPage = notifications.getUserNotificationsPage(
+                List.of("u-1"), InboxChannel.PUBLIC, "ALL", InboxCategory.EVENT, null, null, 0, 20);
+        assertThat(eventPage.items()).extracting(n -> n.getId()).containsExactly("leg-event");
+        assertThat(eventPage.items().getFirst().getInboxCategory()).isEqualTo(InboxCategory.EVENT);
+
+        // Filter by status=UNREAD + organizerId=org-1
+        var orgUnread = notifications.getUserNotificationsPage(
+                List.of("u-1"), InboxChannel.PUBLIC, "UNREAD", null, "org-1", null, 0, 20);
+        assertThat(orgUnread.items()).extracting(n -> n.getId()).containsExactly("leg-inter", "leg-blog");
+
+        // Literal regex search: "[Concert]" matches, ".*" does not match
+        var literalHit = notifications.getUserNotificationsPage(
+                List.of("u-1"), InboxChannel.PUBLIC, "ALL", null, null, "[Concert]", 0, 20);
+        assertThat(literalHit.items()).extracting(n -> n.getId()).containsExactly("leg-event");
+        var regexMiss = notifications.getUserNotificationsPage(
+                List.of("u-1"), InboxChannel.PUBLIC, "ALL", null, null, ".*", 0, 20);
+        assertThat(regexMiss.total()).isZero();
+    }
+
+    @Test
+    void organizerOperationalItemsStayStaffScopedAndAdminsKeepIndependentReadUnreadDeleteState() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        BlogNotificationListener blogListener = new BlogNotificationListener(mapper, notifications);
+        InteractionNotificationListener interactionListener = new InteractionNotificationListener(mapper, notifications);
+        when(directory.canonicalIdOrAlias(anyString())).thenAnswer(inv -> inv.getArgument(0));
+
+        // 1. Organizer STAFF operational notifications (direct & aggregated)
+        blogListener.onBlogNotification(new ConsumerRecord<>("blog", 0, 1L, "p-1", """
+                {"eventId":"blog:APPROVED:rev-1","eventType":"BLOG_APPROVED","recipientUserId":"org-owner",
+                "postId":"p-1","revisionId":"rev-1","postTitle":"Bài viết sự kiện","organizerId":"org-1"}
+                """));
+        interactionListener.onInteractionNotification(new ConsumerRecord<>("interaction", 0, 2L, "rev-1", """
+                {"notificationEventId":"REVIEW_CREATED:rev-1","eventType":"REVIEW_CREATED",
+                "recipientUserId":"org-owner","eventId":"ev-1","eventTitle":"Live Show","reviewId":"rev-1",
+                "organizerId":"org-1","organizerName":"Halo Live","actorName":"Minh","rating":5}
+                """));
+        interactionListener.onInteractionNotification(new ConsumerRecord<>("interaction", 0, 3L, "c-org", """
+                {"notificationEventId":"BLOG_COMMENT_CREATED:c-org","eventType":"BLOG_COMMENT_CREATED",
+                "recipientUserId":"org-owner","postId":"p-1","postTitle":"Bài viết sự kiện",
+                "organizerId":"org-1","organizerName":"Halo Live","commentId":"c-org","actorName":"Lan"}
+                """));
+        interactionListener.onInteractionNotification(new ConsumerRecord<>("interaction", 0, 4L, "q-hidden", """
+                {"notificationEventId":"COMMENT_HIDDEN:q-hidden","eventType":"COMMENT_HIDDEN",
+                "recipientUserId":"org-owner","eventId":"ev-1","eventTitle":"Live Show",
+                "commentId":"q-hidden","authorType":"ORGANIZER","reason":"Vi phạm"}
+                """));
+
+        // 2. Customer/follower PUBLIC notification for the same user (dual-role organizer + customer)
+        interactionListener.onInteractionNotification(new ConsumerRecord<>("interaction", 0, 5L, "follow-1", """
+                {"notificationEventId":"FOLLOWED_POST_PUBLISHED:follow-1","eventType":"FOLLOWED_POST_PUBLISHED",
+                "recipientUserId":"org-owner","organizerId":"org-2","organizerName":"Other Org",
+                "postId":"p-2","postTitle":"Tin tức mới"}
+                """));
+        interactionListener.onInteractionNotification(new ConsumerRecord<>("interaction", 0, 6L, "c-cust", """
+                {"notificationEventId":"BLOG_COMMENT_CREATED:c-cust","eventType":"BLOG_COMMENT_CREATED",
+                "recipientUserId":"org-owner","postId":"p-user","postTitle":"Blog cá nhân",
+                "commentId":"c-cust","actorName":"Vy"}
+                """));
+
+        var publicPage = notifications.getUserNotificationsPage(
+                List.of("org-owner"), InboxChannel.PUBLIC, "ALL", null, null, null, 0, 20);
+        assertThat(publicPage.total()).isEqualTo(2);
+        assertThat(publicPage.unreadCount()).isEqualTo(2);
+        assertThat(publicPage.items()).extracting(n -> n.getType())
+                .containsExactlyInAnyOrder("FOLLOWED_POST_PUBLISHED", "BLOG_COMMENT_CREATED");
+        assertThat(publicPage.items()).allSatisfy(n -> assertThat(n.getVisibility()).isEqualTo(NotificationVisibility.PUBLIC));
+
+        var staffPage = notifications.getUserNotificationsPage(
+                List.of("org-owner"), InboxChannel.STAFF, "ALL", null, null, null, 0, 20);
+        assertThat(staffPage.total()).isEqualTo(4);
+        assertThat(staffPage.unreadCount()).isEqualTo(4);
+        assertThat(staffPage.items()).extracting(n -> n.getType())
+                .containsExactlyInAnyOrder("BLOG_APPROVED", "REVIEW_CREATED", "BLOG_COMMENT_CREATED", "COMMENT_HIDDEN");
+        assertThat(staffPage.items()).allSatisfy(n -> {
+            assertThat(n.getVisibility()).isEqualTo(NotificationVisibility.STAFF);
+            assertThat(n.getSource()).isEqualTo(NotificationSource.ORGANIZER);
+        });
+
+        var allPage = notifications.getUserNotificationsPage(
+                List.of("org-owner"), InboxChannel.ALL, "ALL", null, null, null, 0, 20);
+        assertThat(allPage.total()).isEqualTo(6);
+        assertThat(notifications.getUnreadCount(List.of("org-owner"), InboxChannel.PUBLIC).unreadCount()).isEqualTo(2);
+        assertThat(notifications.getUnreadCount(List.of("org-owner"), InboxChannel.STAFF).unreadCount()).isEqualTo(4);
+
+        verify(stomp, times(4)).convertAndSend(eq("/topic/staff-notifications/org-owner"), any(Object.class));
+        verify(stomp, times(2)).convertAndSend(eq("/topic/user-notifications/org-owner"), any(Object.class));
+
+        // 3. Per-admin moderation notifications + legacy ADMIN fallback + independent read/unread/delete state
+        blogListener.onBlogNotification(new ConsumerRecord<>("blog", 0, 7L, "sub-1", """
+                {"eventId":"blog:SUBMITTED:rev-9:admin-1","eventType":"BLOG_SUBMITTED","recipientUserId":"admin-1",
+                "postId":"p-9","revisionId":"rev-9","postTitle":"Bài chờ duyệt"}
+                """));
+        blogListener.onBlogNotification(new ConsumerRecord<>("blog", 0, 8L, "sub-2", """
+                {"eventId":"blog:SUBMITTED:rev-9:admin-2","eventType":"BLOG_SUBMITTED","recipientUserId":"admin-2",
+                "postId":"p-9","revisionId":"rev-9","postTitle":"Bài chờ duyệt"}
+                """));
+        interactionListener.onInteractionNotification(new ConsumerRecord<>("interaction", 0, 9L, "rep-1", """
+                {"notificationEventId":"INTERACTION_REPORT_CREATED:rep-1:ADMIN","eventType":"INTERACTION_REPORT_CREATED",
+                "recipientUserId":"ADMIN","reportId":"rep-1","targetType":"REVIEW","targetId":"rev-1","reason":"SPAM"}
+                """));
+
+        verify(stomp).convertAndSend(eq("/topic/user-notifications/admin-1"), any(Object.class));
+        verify(stomp).convertAndSend(eq("/topic/user-notifications/admin-2"), any(Object.class));
+        verify(stomp).convertAndSend(eq("/topic/admin-notifications"), any(Object.class));
+
+        var admin1Unified = notifications.getUserNotificationsPage(
+                List.of("admin-1", "ADMIN"), InboxChannel.PUBLIC, "ALL", null, null, null, 0, 20);
+        assertThat(admin1Unified.total()).isEqualTo(2);
+        assertThat(admin1Unified.unreadCount()).isEqualTo(2);
+        String admin1ItemId = admin1Unified.items().stream()
+                .filter(n -> "admin-1".equals(n.getUserId())).findFirst().orElseThrow().getId();
+        String admin2ItemId = notifications.getUserNotifications(List.of("admin-2"), InboxChannel.PUBLIC).getFirst().getId();
+
+        // admin-1 marks read, unread, then deletes their personal moderation item -> admin-2 stays unread & intact
+        assertThat(notifications.markAsRead(admin1ItemId, List.of("admin-1")).getReadStatus()).isTrue();
+        assertThat(notifications.getUnreadCount(List.of("admin-1", "ADMIN"), InboxChannel.PUBLIC).unreadCount()).isEqualTo(1);
+        assertThat(notifications.getUnreadCount(List.of("admin-2", "ADMIN"), InboxChannel.PUBLIC).unreadCount()).isEqualTo(2);
+
+        assertThat(notifications.markAsUnread(admin1ItemId, List.of("admin-1")).getReadStatus()).isFalse();
+        assertThat(notifications.getUnreadCount(List.of("admin-1", "ADMIN"), InboxChannel.PUBLIC).unreadCount()).isEqualTo(2);
+
+        notifications.delete(admin1ItemId, List.of("admin-1"));
+        assertThat(notifications.getUserNotifications(List.of("admin-1"), InboxChannel.PUBLIC)).isEmpty();
+        assertThat(notifications.getUserNotifications(List.of("admin-2"), InboxChannel.PUBLIC))
+                .extracting(n -> n.getId()).containsExactly(admin2ItemId);
+        assertThat(notifications.getUnreadCount(List.of("admin-1", "ADMIN"), InboxChannel.PUBLIC).unreadCount()).isEqualTo(1);
     }
 
     private void insert(String id, String userId, Instant createdAt, Instant deletedAt) {

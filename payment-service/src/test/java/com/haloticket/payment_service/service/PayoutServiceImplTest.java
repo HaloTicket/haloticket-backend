@@ -289,6 +289,27 @@ class PayoutServiceImplTest {
     }
 
     @Test
+    void organizerAnalyticsSkipsDraftEventsWithoutAssignedOrganizer() {
+        EventFinanceSource unassignedDraft = new EventFinanceSource();
+        unassignedDraft.setId("draft-event");
+        unassignedDraft.setEventStatus("DRAFT");
+        EventServiceClient events = proxy(EventServiceClient.class, (method, args) -> List.of(
+                unassignedDraft, ownedEvent("event-a", "user-1")));
+        AtomicInteger bookingCalls = new AtomicInteger();
+        BookingServiceClient bookings = proxy(BookingServiceClient.class, (method, args) -> {
+            bookingCalls.incrementAndGet();
+            return new BookingFinanceFacts((String) args[0], List.of(), 0L);
+        });
+        PayoutServiceImpl analytics = analyticsService(events, bookings, proxy(OutboxEventRepository.class, (method, args) -> List.of()));
+
+        var result = analytics.getOrganizerAnalytics("user-1", "Bearer token",
+                LocalDate.of(2026, 10, 1), LocalDate.of(2026, 10, 2));
+
+        assertThat(bookingCalls).hasValue(1);
+        assertThat(result.getGrossAmount()).isEqualTo("0");
+    }
+
+    @Test
     void eventFilteredAnalyticsOnlyQueriesSelectedOwnedEvents() {
         AtomicReference<List<String>> requestedBookings = new AtomicReference<>();
         AtomicInteger bookingCalls = new AtomicInteger();

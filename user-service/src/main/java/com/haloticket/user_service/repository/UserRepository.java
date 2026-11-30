@@ -100,4 +100,7 @@ public interface UserRepository extends JpaRepository<User, String>, JpaSpecific
             """)
     List<String> matchActiveNotificationBuyerIds(@Param("status") UserStatus status,
             @Param("cutoff") java.time.LocalDateTime cutoff, @Param("ids") List<String> ids);
+
+    @Query("select u.id from User u join u.roles r where r = :role and u.status = :status order by u.id")
+    List<String> findActiveUserIdsByRole(@Param("role") Role role, @Param("status") UserStatus status, Pageable page);
 }

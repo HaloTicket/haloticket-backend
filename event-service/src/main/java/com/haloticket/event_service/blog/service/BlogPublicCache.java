@@ -141,7 +141,7 @@ public class BlogPublicCache {
     public void onDomainEvent(BlogDomainEvent event) {
         if (event == null || event.type() == null) return;
         switch (event.type()) {
-            case PUBLISHED, APPROVED, UNPUBLISHED, FEATURED_CHANGED -> invalidatePublicContent(event.slug());
+            case PUBLISHED, APPROVED, UNPUBLISHED, RESTORED, FEATURED_CHANGED -> invalidatePublicContent(event.slug());
             case TAXONOMY_CHANGED -> invalidateTaxonomyAndPublic();
             default -> {
                 // SUBMITTED / WITHDRAWN không làm thay đổi nội dung đang công khai

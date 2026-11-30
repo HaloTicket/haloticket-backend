@@ -11,7 +11,12 @@ import com.haloticket.event_service.member.repository.StaffAssignmentRepository;
 import com.haloticket.event_service.shared.authz.EventAccess;
 import com.haloticket.event_service.shared.client.InternalUserResponse;
 import com.haloticket.event_service.shared.client.UserInternalServiceClient;
+import com.haloticket.event_service.event.entity.Event;
+import com.haloticket.event_service.event.repository.EventRepository;
+import com.haloticket.event_service.organizer.repository.OrganizerMemberRepository;
+import com.haloticket.event_service.organizer.model.OrganizerMembershipStatus;
 import lombok.RequiredArgsConstructor;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
@@ -31,16 +36,19 @@ public class EventMemberServiceImpl implements EventMemberService {
     private final UserInternalServiceClient userInternalServiceClient;
     private final MemberAccessSupport accessSupport;
     private final MemberInvitationService invitationService;
+    private final EventRepository events;
+    private final OrganizerMemberRepository organizerMembers;
 
     /** Liệt kê thành viên và lời mời của sự kiện. Với mỗi người đã có tài khoản, thử lấy tên, email, ảnh từ user-service; lỗi gọi dịch vụ thì dùng dữ liệu đã lưu. Chỉ OWNER, ADMIN, MANAGER được xem. */
     @Override
+    @Transactional(readOnly = true)
     public List<EventMemberResponse> getEventMembers(String eventId, String authorization) {
         String uid = accessSupport.userIdFromAuth(authorization);
         // cho phép OWNER, ADMIN, MANAGER xem danh sách thành viên
         accessSupport.requireRole(eventId, uid, StaffRole.OWNER, StaffRole.ADMIN, StaffRole.MANAGER);
 
         List<StaffAssignment> assignments = staffAssignmentRepository.findByEventId(eventId);
-        return assignments.stream().map(a -> {
+        List<EventMemberResponse> members = assignments.stream().map(a -> {
             String avatarUrl = null;
             String name = a.getName();
             String email = a.getEmail();
@@ -68,6 +76,29 @@ public class EventMemberServiceImpl implements EventMemberService {
                     .invitationExpiresAt(a.getStatus() == StaffAssignmentStatus.PENDING ? a.getInvitationExpiresAt() : null)
                     .build();
         }).collect(Collectors.toCollection(ArrayList::new));
+        events.findById(eventId).map(event -> event.getPrimaryOrganizerId()).ifPresent(orgId -> {
+            for (var member : organizerMembers.findByOrganizerIdOrderByCreatedAtAsc(orgId)) {
+                if (member.getMembershipStatus() != OrganizerMembershipStatus.ACTIVE
+                        || (member.getRole().name().equals("STAFF"))
+                        || assignments.stream().anyMatch(a -> a.getUserId().equals(member.getUserId())
+                            && a.getStatus() == StaffAssignmentStatus.ACTIVE)) continue;
+                String name = null;
+                String email = null;
+                try {
+                    InternalUserResponse person = userInternalServiceClient.getUserById(member.getUserId());
+                    if (person != null) {
+                        name = person.getFullName();
+                        email = person.getEmail();
+                    }
+                } catch (RuntimeException unavailable) {
+                    // Preserve the inherited entitlement even when the directory is temporarily unavailable.
+                }
+                members.add(EventMemberResponse.builder().id("inherited-" + member.getId())
+                        .name(name).email(email).role(StaffRole.valueOf(member.getRole().name()))
+                        .status("INHERITED").addedAt(member.getJoinedAt()).build());
+            }
+        });
+        return members;
     }
 
     @Override
@@ -113,6 +144,9 @@ public class EventMemberServiceImpl implements EventMemberService {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "MEMBER_NOT_FOUND"));
         accessSupport.requireAssignmentOfEvent(assignment, eventId);
 
+        if (assignment.getOrganizerScopeId() != null && (newRole == StaffRole.OWNER || newRole == StaffRole.ADMIN)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "INVALID_EVENT_ASSIGNMENT_ROLE");
+        }
         if (assignment.getRole() == StaffRole.OWNER && currentRole != StaffRole.OWNER) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "CANNOT_MODIFY_OWNER");
         }
@@ -216,6 +250,11 @@ public class EventMemberServiceImpl implements EventMemberService {
      */
     @Override
     public void transferOwner(String eventId, String assignmentId, String authorization) {
+        Event event = events.findById(eventId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "EVENT_NOT_FOUND"));
+        if (event.getPrimaryOrganizerId() != null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "EVENT_OWNERSHIP_INHERITED");
+        }
         String uid = accessSupport.userIdFromAuth(authorization);
         accessSupport.requireRole(eventId, uid, StaffRole.OWNER);
 

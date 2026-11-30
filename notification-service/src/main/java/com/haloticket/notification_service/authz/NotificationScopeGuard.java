@@ -56,6 +56,21 @@ public class NotificationScopeGuard {
         throw forbiddenOwner();
     }
 
+    public Set<String> inboxAliases(String userId, InboxChannel channel, boolean includeAdmin) {
+        if (!includeAdmin) {
+            return inboxAliases(userId, channel);
+        }
+        Authentication auth = currentAuth();
+        requireSubject(auth);
+        if (!isAdmin(auth) || channel != InboxChannel.PUBLIC) {
+            throw forbiddenOwner();
+        }
+        Set<String> personal = inboxAliases(userId, channel);
+        Set<String> merged = new LinkedHashSet<>(personal);
+        merged.add(SHARED_ADMIN);
+        return Set.copyOf(merged);
+    }
+
     public Set<String> readableNotificationAliases(String id) {
         requireSubject(currentAuth());
         var notification = notifications.findById(id)

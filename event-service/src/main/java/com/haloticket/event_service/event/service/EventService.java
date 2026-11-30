@@ -34,7 +34,7 @@ public interface EventService {
     /** Admin duyệt sự kiện, cấp vai trò ORGANIZER cho chủ sự kiện và gửi thông báo. */
     EventResponse approveEvent(String id);
     /** Admin từ chối sự kiện kèm lý do và ghi chú, rồi thông báo cho chủ sự kiện. */
-    EventResponse rejectEvent(String id, String reason, String notes);
+    EventResponse rejectEvent(String id, String reason, String notes, boolean requestChanges);
     /** Admin thu hồi phê duyệt, đưa sự kiện về chờ duyệt; chỉ được khi chưa bán vé nào. */
     EventResponse revertApproval(String id, String reason);
     /** Chủ sự kiện rút lại yêu cầu duyệt đang chờ, đưa sự kiện về nháp. */
@@ -43,4 +43,5 @@ public interface EventService {
     EventResponse resyncTickets(String eventId);
     /** Cập nhật sự kiện có sẵn; dùng chung luồng lưu với {@code createEvent}. */
     EventResponse updateEvent(String id, EventCreateRequest request, String authorization);
+    void deleteDraft(String id, String authorization);
 }

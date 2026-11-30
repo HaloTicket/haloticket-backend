@@ -225,9 +225,14 @@ public class CheckinService {
             // Nạp lại vé (lúc này đã là USED) để các dòng mới bên dưới tham chiếu tới một entity được quản lý.
             Ticket current = ticketRepository.findById(ticket.getId()).orElse(ticket);
             try {
+                String resolvedShowtimeId = current.getShowtimeId() != null
+                        ? current.getShowtimeId()
+                        : (current.getTicketType() != null ? current.getTicketType().getShowtimeId() : null);
                 Checkin checkin = Checkin.builder()
                         .ticket(current)
                         .eventId(current.getEventId())
+                        .checkedInUserId(current.getOwnerId())
+                        .showtimeId(resolvedShowtimeId)
                         .staffAssignmentId(request.getStaffAssignmentId())
                         .status(CheckInStatus.VALID)
                         .checkedInAt(now)

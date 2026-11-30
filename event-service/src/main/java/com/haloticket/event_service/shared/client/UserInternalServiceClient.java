@@ -10,7 +10,8 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 
 /** Client Feign gọi các API nội bộ của user-service: mời người dùng, tra cứu người dùng và gán vai trò. */
-@FeignClient(name = "user-service", contextId = "userInternalServiceClient", path = "/api/internal/users")
+@FeignClient(name = "user-service", contextId = "userInternalServiceClient", path = "/api/internal/users",
+        configuration = InternalTokenFeignConfig.class)
 public interface UserInternalServiceClient {
     /**
      * Mời một người dùng tham gia sự kiện; tạo tài khoản mới nếu email chưa tồn tại.

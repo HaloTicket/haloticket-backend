@@ -3,8 +3,11 @@ package com.haloticket.notification_service.controller;
 import com.haloticket.notification_service.authz.NotificationScopeGuard;
 import com.haloticket.notification_service.dto.request.NotificationCreateRequest;
 import com.haloticket.notification_service.dto.request.NotificationTemplateCreateRequest;
+import com.haloticket.notification_service.dto.response.NotificationPageResponse;
 import com.haloticket.notification_service.dto.response.NotificationResponse;
 import com.haloticket.notification_service.dto.response.NotificationTemplateResponse;
+import com.haloticket.notification_service.dto.response.UnreadCountResponse;
+import com.haloticket.notification_service.enums.InboxCategory;
 import com.haloticket.notification_service.enums.InboxChannel;
 import com.haloticket.notification_service.event.DirectNotificationEventKey;
 import com.haloticket.notification_service.service.NotificationService;
@@ -79,6 +82,38 @@ public class NotificationController {
     public ResponseEntity<List<NotificationResponse>> getUserNotifications(@PathVariable String userId,
             @RequestParam(defaultValue = "PUBLIC") InboxChannel channel) {
         return ResponseEntity.ok(notificationService.getUserNotifications(scopes.inboxAliases(userId, channel), channel));
+    }
+
+    /**
+     * Lấy hộp thư thông báo phân trang kèm bộ lọc trạng thái, danh mục, nhà tổ chức, từ khóa và bộ đếm chưa đọc.
+     */
+    @GetMapping("/users/{userId}/page")
+    public ResponseEntity<NotificationPageResponse> getUserNotificationsPage(
+            @PathVariable String userId,
+            @RequestParam(defaultValue = "PUBLIC") InboxChannel channel,
+            @RequestParam(defaultValue = "false") boolean includeAdmin,
+            @RequestParam(defaultValue = "ALL") String status,
+            @RequestParam(required = false) InboxCategory category,
+            @RequestParam(required = false) String organizerId,
+            @RequestParam(required = false) String q,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size
+    ) {
+        return ResponseEntity.ok(notificationService.getUserNotificationsPage(
+                scopes.inboxAliases(userId, channel, includeAdmin), channel, status, category, organizerId, q, page, size));
+    }
+
+    /**
+     * Lấy số lượng thông báo chưa đọc trong hộp thư của người dùng.
+     */
+    @GetMapping("/users/{userId}/unread-count")
+    public ResponseEntity<UnreadCountResponse> getUnreadCount(
+            @PathVariable String userId,
+            @RequestParam(defaultValue = "PUBLIC") InboxChannel channel,
+            @RequestParam(defaultValue = "false") boolean includeAdmin
+    ) {
+        return ResponseEntity.ok(notificationService.getUnreadCount(
+                scopes.inboxAliases(userId, channel, includeAdmin), channel));
     }
 
     /**

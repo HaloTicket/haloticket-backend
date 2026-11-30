@@ -85,19 +85,40 @@ def fetch_user_id(token: str) -> str:
     return str(user_id)
 
 
+_MANAGING_GRANTS = """
+    SELECT sa.event_id, sa.role = 'OWNER' AS can_view_finance
+      FROM staff_assignments sa JOIN events e ON e.id = sa.event_id
+     WHERE sa.user_id = :uid AND sa.status = 'ACTIVE' AND sa.role IN ('OWNER', 'ADMIN', 'MANAGER')
+       AND e.draft_deleted_at IS NULL AND COALESCE(e.register_new_organizer, false) = false
+       AND (sa.organizer_scope_id IS NULL OR (
+           sa.organizer_scope_id = e.primary_organizer_id AND EXISTS (
+               SELECT 1 FROM organizer_members m JOIN event_organizers o ON o.id = m.organizer_id
+                WHERE m.organizer_id = sa.organizer_scope_id AND m.user_id = :uid AND m.membership_status = 'ACTIVE'
+                  AND COALESCE(o.status, 'ACTIVE') <> 'REVOKED'
+           )))
+    UNION ALL
+    SELECT e.id, m.role = 'OWNER'
+      FROM events e
+      JOIN organizer_members m ON m.organizer_id = e.primary_organizer_id
+      JOIN event_organizers o ON o.id = m.organizer_id
+     WHERE m.user_id = :uid AND m.membership_status = 'ACTIVE' AND m.role IN ('OWNER', 'ADMIN', 'MANAGER')
+       AND e.draft_deleted_at IS NULL AND COALESCE(e.register_new_organizer, false) = false
+       AND COALESCE(o.status, 'ACTIVE') <> 'REVOKED'
+"""
+
+
 def events_for_user(user_id: str) -> list:
-    """Lấy id các sự kiện mà người dùng là OWNER, ADMIN hoặc MANAGER đang ACTIVE, đã sắp xếp. Ném ScopeUnavailable khi đọc cơ sở dữ liệu lỗi."""
+    """Raw SQL analysis includes finance views. Restrict it to events with finance access."""
     try:
         with SessionLocal() as db:
-            rows = db.execute(text("""
-                SELECT sa.event_id::text FROM staff_assignments sa
-                 WHERE sa.user_id = :uid AND sa.status = 'ACTIVE' AND sa.role IN ('OWNER', 'ADMIN', 'MANAGER')
-            """), {"uid": user_id}).fetchall()
+            rows = db.execute(text(
+                "SELECT DISTINCT event_id FROM (" + _MANAGING_GRANTS + ") grants WHERE can_view_finance ORDER BY event_id"
+            ), {"uid": user_id}).fetchall()
             db.rollback()
     except Exception as failure:
         log.warning("Could not read the events of a user: %s", type(failure).__name__)
         raise ScopeUnavailable() from failure
-    return sorted(row[0] for row in rows)
+    return [row[0] for row in rows]
 
 
 @dataclass(frozen=True)
@@ -109,17 +130,15 @@ class OrganizerChatIdentity:
 def chat_events(identity: OrganizerChatIdentity, event_id: str | None, page_size: int = 100) -> list[dict]:
     """Read fresh permissions for each chat turn, with keyset paging in a single snapshot."""
     query = text("""
-        WITH assignments AS (
-            SELECT event_id, bool_or(role = 'OWNER') AS can_view_finance
-              FROM staff_assignments
-             WHERE user_id = :uid AND status = 'ACTIVE' AND role IN ('OWNER', 'ADMIN', 'MANAGER')
-             GROUP BY event_id
+        WITH grants AS (""" + _MANAGING_GRANTS + """),
+        assignments AS (
+            SELECT event_id, bool_or(can_view_finance) AS can_view_finance FROM grants GROUP BY event_id
         )
         SELECT e.id AS event_id, coalesce(nullif(e.title, ''), e.id) AS title, e.event_status AS status, e.start_time, e.end_time,
                (:admin OR COALESCE(a.can_view_finance, false)) AS can_view_finance
           FROM events e
           LEFT JOIN assignments a ON a.event_id = e.id
-         WHERE (:admin OR a.event_id IS NOT NULL)
+         WHERE e.draft_deleted_at IS NULL AND (:admin OR a.event_id IS NOT NULL)
            AND (CAST(:event_id AS text) IS NULL OR e.id = :event_id)
            AND (CAST(:after AS text) IS NULL OR e.id > :after)
          ORDER BY e.id LIMIT :limit
@@ -151,20 +170,24 @@ def organizer_chat_identity(request: Request, claims: dict) -> OrganizerChatIden
 
 
 def resolve_scope(claims: dict, token: str) -> AnalysisScope:
-    """Xác định phạm vi của người gọi: admin thấy tất cả, người khác được tra theo token và cache 30 giây theo `sub`."""
+    """Xác định phạm vi của người gọi: admin thấy tất cả, người khác được tra theo token và chỉ cache mã người dùng theo `sub`."""
     if roles_of(claims) & ADMIN_ROLES:
         return AnalysisScope.admin()
     subject = str(claims.get("sub", ""))
     now = time.time()
     with _cache_lock:
-        cached = _cache.get(subject)
-        if cached and cached[0] > now:
-            return cached[1]
-    event_ids = events_for_user(fetch_user_id(token))[: settings.ai_scope_max_events]
-    scope = AnalysisScope(False, tuple(event_ids))
-    with _cache_lock:
-        _cache[subject] = (now + _CACHE_SECONDS, scope)
-    return scope
+        cached = _cache.get(subject) if subject else None
+    if cached and cached[0] > now:
+        user_id = cached[1]
+    else:
+        user_id = fetch_user_id(token)
+        if subject:
+            with _cache_lock:
+                if len(_cache) >= 10000:
+                    _cache.clear()
+                _cache[subject] = (now + _CACHE_SECONDS, user_id)
+    event_ids = events_for_user(user_id)[: settings.ai_scope_max_events]
+    return AnalysisScope(False, tuple(event_ids))
 
 
 def clear_cache() -> None:

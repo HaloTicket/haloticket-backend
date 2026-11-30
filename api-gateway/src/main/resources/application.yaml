@@ -58,6 +58,31 @@ spring:
           predicates:
             - Path=/api/admin/blog/posts, /api/admin/blog/posts/**, /api/admin/blog/media, /api/admin/blog/media/**, /api/admin/blog/moderation, /api/admin/blog/moderation/**, /api/admin/blog/categories, /api/admin/blog/categories/**, /api/admin/blog/tags, /api/admin/blog/tags/**
 
+        - id: event-service-organizers-public
+          uri: lb://EVENT-SERVICE
+          predicates:
+            - Path=/api/organizers/**
+
+        - id: event-service-organizers-manage
+          uri: lb://EVENT-SERVICE
+          predicates:
+            - Path=/api/organizer/organizations, /api/organizer/organizations/**
+
+        - id: event-service-interactions-public-customer
+          uri: lb://EVENT-SERVICE
+          predicates:
+            - Path=/api/me/reviews, /api/me/reviews/**, /api/reviews/**, /api/comments, /api/comments/**, /api/interactions/**
+
+        - id: event-service-interactions-organizer
+          uri: lb://EVENT-SERVICE
+          predicates:
+            - Path=/api/organizer/reviews, /api/organizer/reviews/**, /api/organizer/events/*/reviews, /api/organizer/events/*/questions, /api/organizer/questions/**
+
+        - id: event-service-interactions-admin
+          uri: lb://EVENT-SERVICE
+          predicates:
+            - Path=/api/admin/interactions/**, /api/admin/reports/**
+
         - id: ticket-service
           uri: lb://TICKET-SERVICE
           predicates:

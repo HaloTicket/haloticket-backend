@@ -10,6 +10,8 @@ import com.haloticket.event_service.blog.repository.BlogModerationLogRepository;
 import com.haloticket.event_service.blog.repository.BlogPostRepository;
 import com.haloticket.event_service.blog.repository.BlogRevisionRepository;
 import com.haloticket.event_service.blog.service.BlogAssembler.Loaded;
+import com.haloticket.event_service.shared.client.InternalUserResponse;
+import com.haloticket.event_service.shared.client.UserInternalServiceClient;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
 import jakarta.persistence.criteria.CriteriaBuilder;
@@ -43,6 +45,7 @@ public class BlogManagementQueryService {
     private final BlogModerationLogRepository logs;
     private final BlogAuthorization authorization;
     private final BlogAssembler assembler;
+    private final UserInternalServiceClient userInternalClient;
 
     @PersistenceContext
     private EntityManager em;
@@ -85,7 +88,7 @@ public class BlogManagementQueryService {
     }
 
     private Specification<BlogPost> organizerSpec(BlogActor actor) {
-        return notDeleted().and(authorType(AuthorType.ORGANIZER)).and(organizerScope(actor.userId(), authorization.manageableEventIds(actor)));
+        return notDeleted().and(authorType(AuthorType.ORGANIZER)).and(organizerScope(actor.userId(), authorization.manageableEventIds(actor), authorization.manageableOrganizerIds(actor)));
     }
 
     // ----- admin -------------------------------------------------------------------------------------------------------------
@@ -167,8 +170,23 @@ public class BlogManagementQueryService {
                 : assembler.loadOne(post.getPublishedRevisionId());
         Revision published = publishedLoaded == null ? null : assembler.revision(publishedLoaded, true);
         Map<String, String> signedMedia = assembler.managementMediaForRevisions(targetLoaded, publishedLoaded);
+        String senderId = revision.getCreatedBy() != null && !revision.getCreatedBy().isBlank()
+                ? revision.getCreatedBy() : post.getAuthorId();
         return new ModerationDetail(assembler.manage(post, false), assembler.revision(targetLoaded, true), published,
-                audit(post), signedMedia);
+                audit(post), signedMedia, resolveUserName(senderId));
+    }
+
+    private String resolveUserName(String userId) {
+        if (userId == null || userId.isBlank()) return null;
+        try {
+            InternalUserResponse user = userInternalClient.getUserById(userId);
+            if (user == null) return null;
+            if (user.getFullName() != null && !user.getFullName().isBlank()) return user.getFullName().trim();
+            if (user.getEmail() != null && !user.getEmail().isBlank()) return user.getEmail().trim();
+        } catch (Exception ignored) {
+            // Giữ null khi user-service không khả dụng để không chặn màn kiểm duyệt.
+        }
+        return null;
     }
 
     // ----- shared ---------------------------------------------------------------------------------------------------------

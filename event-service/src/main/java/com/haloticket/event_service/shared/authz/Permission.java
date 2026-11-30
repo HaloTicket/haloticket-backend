@@ -17,5 +17,12 @@ public enum Permission {
     CHECKIN_SCAN,
     CHECKIN_VIEW,
     /** Write blog posts that link this event. Held by OWNER and ADMIN members, never by MANAGER or CHECKIN_STAFF. */
-    BLOG_MANAGE
+    BLOG_MANAGE,
+    REVIEW_READ,
+    REVIEW_REPLY,
+    REVIEW_REPLY_UPDATE,
+    REVIEW_REPLY_DELETE,
+    REVIEW_REPORT,
+    QUESTION_READ,
+    QUESTION_REPLY
 }

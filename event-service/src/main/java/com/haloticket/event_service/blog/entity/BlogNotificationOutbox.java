@@ -37,6 +37,9 @@ public class BlogNotificationOutbox {
     @Column(name = "event_type", nullable = false, length = 40)
     private String eventType;
 
+    @Column(name = "delivery_channel", length = 32)
+    private String deliveryChannel;
+
     @Column(name = "payload", nullable = false, columnDefinition = "TEXT")
     private String payload;
 

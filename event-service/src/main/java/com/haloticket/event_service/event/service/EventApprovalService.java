@@ -1,5 +1,7 @@
 package com.haloticket.event_service.event.service;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.haloticket.event_service.event.dto.EventResponse;
 import com.haloticket.event_service.event.entity.Event;
 import com.haloticket.event_service.event.model.EventApprovalStatus;
@@ -18,9 +20,12 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -37,6 +42,8 @@ class EventApprovalService {
     private final BookingInternalServiceClient bookingStatsClient;
     private final EventResponseMapper responseMapper;
     private final EventNotificationSupport notificationSupport;
+    private final EventCatalogWriter catalogWriter;
+    private final ObjectMapper objectMapper;
 
     @Autowired
     EventApprovalService(
@@ -46,10 +53,12 @@ class EventApprovalService {
             UserInternalServiceClient userInternalServiceClient,
             ObjectProvider<BookingInternalServiceClient> bookingStatsClientProvider,
             EventResponseMapper responseMapper,
-            EventNotificationSupport notificationSupport) {
+            EventNotificationSupport notificationSupport,
+            EventCatalogWriter catalogWriter,
+            ObjectMapper objectMapper) {
         this(eventRepository, staffAssignmentRepository, userServiceClient, userInternalServiceClient,
                 bookingStatsClientProvider != null ? bookingStatsClientProvider.getIfAvailable() : null,
-                responseMapper, notificationSupport);
+                responseMapper, notificationSupport, catalogWriter, objectMapper);
     }
 
     EventApprovalService(
@@ -60,6 +69,20 @@ class EventApprovalService {
             BookingInternalServiceClient bookingStatsClient,
             EventResponseMapper responseMapper,
             EventNotificationSupport notificationSupport) {
+        this(eventRepository, staffAssignmentRepository, userServiceClient, userInternalServiceClient,
+                bookingStatsClient, responseMapper, notificationSupport, null, new ObjectMapper());
+    }
+
+    private EventApprovalService(
+            EventRepository eventRepository,
+            StaffAssignmentRepository staffAssignmentRepository,
+            UserServiceClient userServiceClient,
+            UserInternalServiceClient userInternalServiceClient,
+            BookingInternalServiceClient bookingStatsClient,
+            EventResponseMapper responseMapper,
+            EventNotificationSupport notificationSupport,
+            EventCatalogWriter catalogWriter,
+            ObjectMapper objectMapper) {
         this.eventRepository = eventRepository;
         this.staffAssignmentRepository = staffAssignmentRepository;
         this.userServiceClient = userServiceClient;
@@ -67,11 +90,13 @@ class EventApprovalService {
         this.bookingStatsClient = bookingStatsClient;
         this.responseMapper = responseMapper;
         this.notificationSupport = notificationSupport;
+        this.catalogWriter = catalogWriter;
+        this.objectMapper = objectMapper;
     }
 
     /** Lấy sự kiện theo trạng thái duyệt (không phân biệt hoa thường, {@code ALL} hoặc null là tất cả), sắp mới nhất trước. */
     List<EventResponse> getApprovalEvents(String status) {
-        List<Event> events = eventRepository.findAll();
+        List<Event> events = eventRepository.findAll().stream().filter(event -> event.getDraftDeletedAt() == null).toList();
         if (status != null && !"ALL".equalsIgnoreCase(status.trim())) {
             events = events.stream()
                     .filter(e -> e.getEventApprovalStatus() != null
@@ -85,7 +110,7 @@ class EventApprovalService {
                     }
                     return b.getId().compareTo(a.getId());
                 })
-                .map(responseMapper::toEventResponse)
+                .map(responseMapper::toApprovalResponse)
                 .collect(Collectors.toList());
     }
 
@@ -95,49 +120,84 @@ class EventApprovalService {
      * @return sự kiện sau khi duyệt
      * @throws RuntimeException khi không tìm thấy sự kiện
      */
-    EventResponse approveEvent(String id) {
-        Event event = eventRepository.findById(id)
-                .orElseThrow(() -> new RuntimeException("Không tìm thấy sự kiện với ID: " + id));
+    @Transactional
+    public EventResponse approveEvent(String id) {
+        Event event = lockForDecision(id);
+        EventApprovalStatus previous = event.getEventApprovalStatus();
+        if (previous == EventApprovalStatus.APPROVED) return responseMapper.toEventResponse(event);
+        requirePending(previous);
 
-        EventApprovalStatus prevStatus = event.getEventApprovalStatus();
+        boolean registration = Boolean.TRUE.equals(event.getRegisterNewOrganizer());
+        if (registration) {
+            if (Boolean.FALSE.equals(event.getDraftPayoutSynced())) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "ORGANIZER_PAYOUT_SYNC_PENDING");
+            }
+            catalogWriter.approveOrganizerApplication(event);
+        }
         event.setEventApprovalStatus(EventApprovalStatus.APPROVED);
-        event.setEventStatus(EventStatus.APPROVED);
+        if (previous != EventApprovalStatus.UPDATE_PENDING) {
+            event.setEventStatus(EventStatus.APPROVED);
+        }
+        if (!Boolean.FALSE.equals(event.getDraftPayoutSynced())) {
+            event.setDraftPayoutData(null);
+            event.setDraftPayoutSynced(null);
+        }
+        event.setRejectionReason(null);
+        event.setRejectionNotes(null);
+        recordDecision(event, "APPROVED", previous, null, null);
         Event saved = eventRepository.save(event);
 
-        String recipientUserId = notificationSupport.recipientOf(saved);
-
-        if (!"user_default_id".equals(recipientUserId)) {
-            try {
-                userInternalServiceClient.addRoleToUser(recipientUserId, "ORGANIZER");
-            } catch (Exception e) {
-                System.err.println("Failed to grant ORGANIZER role to user: " + recipientUserId);
-            }
-        }
-
-        notificationSupport.notifyApprovalDecision(saved, recipientUserId, prevStatus);
+        String recipient = registration ? saved.getCreatedBy() : notificationSupport.recipientOf(saved);
+        if (registration) notificationSupport.enqueueOrganizerRoleGrant(recipient);
+        notificationSupport.notifyApprovalDecision(saved, recipient, previous, registration);
         return responseMapper.toEventResponse(saved);
     }
 
-    /**
-     * Từ chối sự kiện: đặt trạng thái {@code REJECTED}, lưu lý do và ghi chú, rồi thông báo cho chủ sự kiện kèm các mục cần sửa.
-     * @param id id sự kiện
-     * @param reason lý do từ chối
-     * @param notes ghi chú dạng JSON (các mục đánh dấu)
-     * @return sự kiện sau khi từ chối
-     * @throws RuntimeException khi không tìm thấy sự kiện
-     */
-    EventResponse rejectEvent(String id, String reason, String notes) {
-        Event event = eventRepository.findById(id)
-                .orElseThrow(() -> new RuntimeException("Không tìm thấy sự kiện với ID: " + id));
-
+    @Transactional
+    public EventResponse rejectEvent(String id, String reason, String notes, boolean requestChanges) {
+        Event event = lockForDecision(id);
+        if (event.getEventApprovalStatus() == EventApprovalStatus.REJECTED) {
+            return responseMapper.toEventResponse(event);
+        }
+        EventApprovalStatus previous = event.getEventApprovalStatus();
+        requirePending(previous);
+        if ((requestChanges && (reason == null || reason.isBlank())) || (reason != null && reason.length() > 2000)
+                || (notes != null && notes.length() > 10000)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "EVENT_MODERATION_REASON_INVALID");
+        }
         event.setEventApprovalStatus(EventApprovalStatus.REJECTED);
         event.setRejectionReason(reason);
         event.setRejectionNotes(notes);
+        recordDecision(event, requestChanges ? "CHANGES_REQUESTED" : "REJECTED", previous, reason, notes);
         Event saved = eventRepository.save(event);
-
-        String recipientUserId = notificationSupport.recipientOf(saved);
-        notificationSupport.notifyRejection(saved, recipientUserId, reason, notes);
+        String recipient = notificationSupport.recipientOf(saved);
+        notificationSupport.notifyRejection(saved, recipient, reason, notes, requestChanges);
         return responseMapper.toEventResponse(saved);
+    }
+
+    private void recordDecision(Event event, String action, EventApprovalStatus fromStatus, String reason, String notes) {
+        try {
+            ArrayNode history = event.getModerationHistory() == null ? objectMapper.createArrayNode()
+                    : (ArrayNode) objectMapper.readTree(event.getModerationHistory());
+            var auth = SecurityContextHolder.getContext().getAuthentication();
+            history.add(objectMapper.valueToTree(new EventResponse.ModerationDecision(
+                    action, fromStatus.name(), auth == null ? null : auth.getName(), Instant.now().toString(), reason, notes)));
+            event.setModerationHistory(history.toString());
+        } catch (com.fasterxml.jackson.core.JsonProcessingException malformedHistory) {
+            throw new IllegalStateException("EVENT_MODERATION_HISTORY_INVALID", malformedHistory);
+        }
+    }
+
+    private Event lockForDecision(String id) {
+        return (catalogWriter == null ? eventRepository.findById(id) : eventRepository.findByIdForUpdate(id))
+                .filter(event -> event.getDraftDeletedAt() == null)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "EVENT_NOT_FOUND"));
+    }
+
+    private static void requirePending(EventApprovalStatus status) {
+        if (status != EventApprovalStatus.PENDING && status != EventApprovalStatus.UPDATE_PENDING) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "EVENT_APPROVAL_NOT_PENDING");
+        }
     }
 
     /**
@@ -147,9 +207,9 @@ class EventApprovalService {
      * @return sự kiện sau khi thu hồi
      * @throws ResponseStatusException 400 khi sự kiện chưa được duyệt, 409 khi đã có vé bán ra, 503 khi không kiểm tra được số vé đã bán
      */
-    EventResponse revertApproval(String id, String reason) {
-        Event event = eventRepository.findById(id)
-                .orElseThrow(() -> new RuntimeException("Không tìm thấy sự kiện với ID: " + id));
+    @Transactional
+    public EventResponse revertApproval(String id, String reason) {
+        Event event = lockForDecision(id);
 
         if (event.getEventApprovalStatus() != EventApprovalStatus.APPROVED) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Chỉ có thể hoàn tác sự kiện đã được phê duyệt.");
@@ -159,6 +219,7 @@ class EventApprovalService {
         event.setEventApprovalStatus(EventApprovalStatus.PENDING);
         event.setEventStatus(EventStatus.PENDING);
         event.setRejectionReason(reason != null ? reason : "Hoàn tác phê duyệt nhầm bởi Quản trị viên");
+        recordDecision(event, "APPROVAL_REVERTED", EventApprovalStatus.APPROVED, event.getRejectionReason(), null);
         Event saved = eventRepository.save(event);
 
         String recipientUserId = notificationSupport.recipientOf(saved);
@@ -176,19 +237,17 @@ class EventApprovalService {
      * @return sự kiện sau khi rút
      * @throws ResponseStatusException 403 khi không phải chủ sự kiện, 409 khi đang ở trạng thái cập nhật chờ duyệt, 400 khi không ở trạng thái chờ duyệt
      */
-    EventResponse cancelApprovalRequest(String id, String authorization) {
-        Event event = eventRepository.findById(id)
-                .orElseThrow(() -> new RuntimeException("Không tìm thấy sự kiện với ID: " + id));
+    @Transactional
+    public EventResponse cancelApprovalRequest(String id, String authorization) {
+        Event event = lockForDecision(id);
 
-        OrganizerEligibilityResponse eligibility = EventServiceImpl.requireEligibleOrganizer(userServiceClient, authorization);
+        OrganizerEligibilityResponse eligibility = EventServiceImpl.requireApplicant(userServiceClient, authorization);
         String uid = eligibility.userId();
-
-        boolean isOwner = (event.getOrganizers() != null && event.getOrganizers().stream()
-                .anyMatch(org -> uid != null && uid.equals(org.getUserId())))
-                || staffAssignmentRepository.findByEventId(id).stream().anyMatch(a ->
-                        a.getRole() == StaffRole.OWNER
-                                && a.getStatus() == StaffAssignmentStatus.ACTIVE && uid != null && uid.equals(a.getUserId()));
-        if (!isOwner) {
+        boolean mayWithdraw = catalogWriter != null ? catalogWriter.mayEdit(event, uid)
+                : uid.equals(event.getCreatedBy()) || staffAssignmentRepository.findByEventId(id).stream().anyMatch(a ->
+                        a.getRole() == StaffRole.OWNER && a.getStatus() == StaffAssignmentStatus.ACTIVE
+                        && uid.equals(a.getUserId()));
+        if (!mayWithdraw) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không phải chủ sở hữu của sự kiện này.");
         }
 

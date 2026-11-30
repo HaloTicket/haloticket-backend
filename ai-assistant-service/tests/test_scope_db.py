@@ -71,7 +71,7 @@ def all_event_ids():
 
 def test_an_owner_manages_the_events_where_they_are_an_active_owner(people):
     expected = {r[0] for r in rows("SELECT event_id::text FROM staff_assignments WHERE user_id = :u AND status = 'ACTIVE' "
-                                  "AND role IN ('OWNER','ADMIN','MANAGER')", u=people["owner"])}
+                                  "AND role = 'OWNER' AND organizer_scope_id IS NULL", u=people["owner"])}
     got = set(scope_module.events_for_user(people["owner"]))
     assert got >= expected and got  # plus events reached only through the organizer profile, never fewer
 

@@ -9,6 +9,7 @@ import com.fasterxml.jackson.annotation.JsonFormat;
 /** Dữ liệu tạo hoặc cập nhật sự kiện do nhà tổ chức gửi: thông tin chung, nhà tổ chức, lịch diễn, vé, cài đặt và thông tin thanh toán, thuế. */
 @Data
 public class EventCreateRequest {
+    private String clientDraftKey;
     private String eventId; // mã của sự kiện nháp đã có cần cập nhật
     private String status; // "DRAFT" | "PENDING"
     private String title;
@@ -25,6 +26,9 @@ public class EventCreateRequest {
     private List<String> galleryImages; // danh sách URL ảnh trong thư viện của sự kiện
 
     // thông tin nhà tổ chức
+    private String organizerId;
+    private Boolean registerNewOrganizer;
+    private String organizerContact;
     private String userId;
     private String organizerName;
     private String organizerInfo;

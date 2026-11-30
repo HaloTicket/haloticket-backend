@@ -32,6 +32,14 @@ public class DataInitializer implements InitializingBean {
                 .append("createdAt", -1).append("_id", -1));
         notifications.createIndex(new Document("eventId", 1), new IndexOptions().unique(true)
                 .partialFilterExpression(new Document("eventId", new Document("$type", "string"))));
+        notifications.createIndex(new Document("userId", 1).append("groupKey", 1), new IndexOptions().unique(true)
+                .partialFilterExpression(new Document("activeGroup", true)));
+        notifications.createIndex(new Document("aggregatedEventIds", 1), new IndexOptions().unique(true)
+                .partialFilterExpression(new Document("aggregatedEventIds", new Document("$exists", true))));
+        notifications.createIndex(new Document("userId", 1).append("inboxCategory", 1).append("deletedAt", 1)
+                .append("createdAt", -1).append("_id", -1));
+        notifications.createIndex(new Document("userId", 1).append("organizerId", 1).append("deletedAt", 1)
+                .append("createdAt", -1).append("_id", -1));
         mongo.getCollection("notification_templates")
                 .createIndex(new Document("type", 1).append("channel", 1).append("status", 1));
 

@@ -273,8 +273,15 @@ public class PayoutServiceImpl implements PayoutService {
         List<EventFinanceSource> selectedEvents = new ArrayList<>();
         boolean selectedEventOwned = false;
         for (EventFinanceSource event : events) {
-            if (event == null || event.getId() == null || event.getOrganizer() == null ||
-                    !organizerId.equals(event.getOrganizer().getUserId())) {
+            if (event == null || event.getId() == null) {
+                throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,
+                        "Organizer event ownership facts are inconsistent");
+            }
+            // Nháp đăng ký ban tổ chức mới chưa gắn primaryOrganizerId nên chưa thể phát sinh đơn hàng hay hoàn tiền.
+            if (event.getOrganizer() == null && "DRAFT".equals(event.getEventStatus())) {
+                continue;
+            }
+            if (event.getOrganizer() == null || !organizerId.equals(event.getOrganizer().getUserId())) {
                 throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,
                         "Organizer event ownership facts are inconsistent");
             }

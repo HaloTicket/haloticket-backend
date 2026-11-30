@@ -73,6 +73,28 @@ class NotificationScopeGuardTest {
     }
 
     @Test
+    void includeAdminMergesSharedAdminOnPublicInboxOnlyForAdmins() {
+        signIn("kc-root", "root", "ROLE_ADMIN");
+        when(users.getOrganizerEligibility("Bearer root")).thenReturn(new UserServiceClient.Eligibility(true, "u-root"));
+        assertThat(guard.inboxAliases("u-root", InboxChannel.PUBLIC, true))
+                .containsExactlyInAnyOrder("kc-root", "u-root", "ADMIN");
+        assertThat(guard.inboxAliases("u-root", InboxChannel.STAFF, false))
+                .containsExactlyInAnyOrder("kc-root", "u-root");
+        assertThatThrownBy(() -> guard.inboxAliases("u-root", InboxChannel.STAFF, true))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        failure -> assertThat(failure.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN));
+        assertThatThrownBy(() -> guard.inboxAliases("u-root", InboxChannel.ALL, true))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        failure -> assertThat(failure.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN));
+
+        signIn("kc-alice", "alice", "ROLE_CUSTOMER");
+        when(users.getOrganizerEligibility("Bearer alice")).thenReturn(new UserServiceClient.Eligibility(false, "u-alice"));
+        assertThatThrownBy(() -> guard.inboxAliases("u-alice", InboxChannel.PUBLIC, true))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        failure -> assertThat(failure.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN));
+    }
+
+    @Test
     void aDirectoryOutageLeavesTheSubjectAvailable() {
         signIn("kc-alice", "alice", "ROLE_CUSTOMER");
         when(users.getOrganizerEligibility("Bearer alice")).thenThrow(new RuntimeException("offline"));
