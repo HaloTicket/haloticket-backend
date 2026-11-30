@@ -2,11 +2,12 @@ package com.haloticket.event_service.blog.service;
 
 import com.haloticket.event_service.shared.authz.EventPermissions;
 import com.haloticket.event_service.shared.authz.Permission;
-import com.haloticket.event_service.shared.authz.RolePermissions;
+import com.haloticket.event_service.event.repository.EventRepository;
+import com.haloticket.event_service.organizer.authz.OrganizerAccessService;
+import com.haloticket.event_service.organizer.authz.OrganizerPermission;
 import com.haloticket.event_service.blog.entity.BlogPost;
 import com.haloticket.event_service.blog.entity.BlogRevisionLinks.RevisionEvent;
 import com.haloticket.event_service.blog.model.BlogModel;
-import com.haloticket.event_service.blog.repository.BlogPostRepository;
 import com.haloticket.event_service.blog.repository.BlogRevisionEventRepository;
 import com.haloticket.event_service.member.model.StaffAssignmentStatus;
 import com.haloticket.event_service.member.model.StaffRole;
@@ -34,7 +35,8 @@ import java.util.stream.Collectors;
 public class BlogAuthorization {
     private final EventPermissions permissions;
     private final BlogRevisionEventRepository eventLinks;
-    private final BlogPostRepository posts;
+    private final EventRepository events;
+    private final OrganizerAccessService organizers;
     private final StaffAssignmentRepository assignments;
 
     /** Events linked to the latest or the published revision of the post. */
@@ -49,9 +51,16 @@ public class BlogAuthorization {
 
     /** Events on which the caller holds an active role that carries BLOG_MANAGE. */
     public Set<String> manageableEventIds(BlogActor actor) {
-        List<StaffRole> roles = Arrays.stream(StaffRole.values())
-                .filter(role -> RolePermissions.of(role).contains(Permission.BLOG_MANAGE)).toList();
-        return new HashSet<>(posts.manageableEventIds(actor.userId(), StaffAssignmentStatus.ACTIVE, roles));
+        return organizers.accessibleEventIdsForInteraction(
+                actor.userId(), Permission.BLOG_MANAGE, OrganizerPermission.BLOG_MANAGE);
+    }
+
+    public Set<String> manageableOrganizerIds(BlogActor actor) {
+        return organizers.permittedOrganizerIds(actor.userId(), OrganizerPermission.BLOG_MANAGE);
+    }
+
+    public boolean canManageOrganizer(BlogActor actor, String organizerId) {
+        return organizers.forUser(actor.userId(), organizerId, false).has(OrganizerPermission.BLOG_MANAGE);
     }
 
     /** True when the caller holds BLOG_MANAGE on the event (false for unknown events). */
@@ -68,7 +77,14 @@ public class BlogAuthorization {
     }
 
     public boolean isOwner(BlogPost post, BlogActor actor) {
-        return post.getOrganizerId() != null && post.getOrganizerId().equals(actor.userId());
+        if (post.getOrganizerProfileId() != null) {
+            try {
+                return canManageOrganizer(actor, post.getOrganizerProfileId());
+            } catch (ResponseStatusException missingOrganizer) {
+                return false;
+            }
+        }
+        return Objects.equals(post.getOrganizerId(), actor.userId()) && !manageableOrganizerIds(actor).isEmpty();
     }
 
     /**
@@ -76,12 +92,10 @@ public class BlogAuthorization {
      * A post without events needs an eligible organizer. With events the caller needs BLOG_MANAGE on each; a caller who is not
      * an eligible organizer must be a member of events that share one owner, and the post then belongs to that owner.
      */
-    public String requireCreate(BlogActor actor, Collection<String> eventIds) {
-        if (eventIds.isEmpty()) {
-            if (!actor.eligibleOrganizer()) throw new BlogException(HttpStatus.FORBIDDEN, "BLOG_ORGANIZER_NOT_ELIGIBLE");
-            return actor.userId();
-        }
+    public String requireCreate(BlogActor actor, Collection<String> eventIds, String profileId) {
         for (String eventId : eventIds) requireManage(actor, eventId);
+        if (profileId != null && canManageOrganizer(actor, profileId)) return actor.userId();
+        if (eventIds.isEmpty()) throw new BlogException(HttpStatus.FORBIDDEN, "BLOG_ORGANIZER_NOT_ELIGIBLE");
         if (actor.eligibleOrganizer()) return actor.userId();
         Set<String> owners = eventIds.stream().map(this::ownerOf).collect(Collectors.toSet());
         if (owners.size() != 1 || owners.contains(null)) throw new BlogException(HttpStatus.FORBIDDEN, "BLOG_OWNER_UNRESOLVED");
@@ -89,6 +103,10 @@ public class BlogAuthorization {
     }
 
     private String ownerOf(String eventId) {
+        String primaryOwner = events.findById(eventId).map(event -> event.getOrganizers().stream()
+                .filter(org -> Objects.equals(org.getId(), OrganizerAccessService.resolvePrimaryOrganizerId(event)))
+                .map(org -> org.getUserId()).filter(Objects::nonNull).findFirst().orElse(null)).orElse(null);
+        if (primaryOwner != null) return primaryOwner;
         return assignments.findByEventId(eventId).stream()
                 .filter(a -> a.getRole() == StaffRole.OWNER && a.getStatus() == StaffAssignmentStatus.ACTIVE)
                 .map(a -> a.getUserId()).findFirst().orElse(null);
@@ -109,7 +127,7 @@ public class BlogAuthorization {
     public void requireEdit(BlogPost post, BlogActor actor, Collection<String> newEventIds) {
         requireVisible(post, actor);
         Set<String> scope = scopeEventIds(post);
-        boolean ownerWrite = isOwner(post, actor) && actor.eligibleOrganizer();
+        boolean ownerWrite = isOwner(post, actor);
         if (!ownerWrite && !memberOfAll(actor, scope)) throw new BlogException(HttpStatus.FORBIDDEN, "BLOG_ORGANIZER_NOT_ELIGIBLE");
         Set<String> all = new LinkedHashSet<>(scope);
         all.addAll(newEventIds);

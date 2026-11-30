@@ -13,6 +13,7 @@ import com.haloticket.event_service.blog.model.BlogModel.RevisionStatus;
 import com.haloticket.event_service.blog.repository.*;
 import com.haloticket.event_service.event.entity.Event;
 import com.haloticket.event_service.event.entity.EventOrganizer;
+import com.haloticket.event_service.event.model.EventOrganizerStatus;
 import com.haloticket.event_service.event.repository.EventOrganizerRepository;
 import com.haloticket.event_service.event.repository.EventRepository;
 import lombok.RequiredArgsConstructor;
@@ -300,10 +301,12 @@ public class BlogAssembler {
     }
 
     Author author(BlogPost p, Map<String, EventOrganizer> orgsByPostId) {
-        if (p.getAuthorType() == AuthorType.ADMIN) return new Author(OFFICIAL_NAME, null, AuthorType.ADMIN.name());
+        if (p.getAuthorType() == AuthorType.ADMIN) return new Author(OFFICIAL_NAME, null, AuthorType.ADMIN.name(), null);
         EventOrganizer o = orgsByPostId.get(p.getId());
         String name = o == null || o.getName() == null || o.getName().isBlank() ? ORGANIZER_FALLBACK : o.getName();
-        return new Author(name, o == null ? null : blankToNull(o.getAvatarUrl()), AuthorType.ORGANIZER.name());
+        String profileId = o != null && Objects.equals(o.getId(), p.getOrganizerProfileId())
+                && o.getStatus() != EventOrganizerStatus.REVOKED ? o.getId() : null;
+        return new Author(name, o == null ? null : blankToNull(o.getAvatarUrl()), AuthorType.ORGANIZER.name(), profileId);
     }
 
     private static String blankToNull(String s) {

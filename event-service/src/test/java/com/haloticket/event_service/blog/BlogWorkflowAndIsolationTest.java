@@ -12,7 +12,9 @@ import com.haloticket.event_service.shared.client.UserServiceClient;
 import com.haloticket.event_service.bootstrap.DataInitializer;
 import com.haloticket.event_service.shared.config.DatabaseSchemaInitializer;
 import com.haloticket.event_service.shared.config.JwtRoleConverter;
+import com.haloticket.event_service.shared.client.InternalUserResponse;
 import com.haloticket.event_service.shared.client.OrganizerEligibilityResponse;
+import com.haloticket.event_service.shared.client.UserInternalServiceClient;
 import com.haloticket.event_service.event.entity.Event;
 import com.haloticket.event_service.event.entity.EventOrganizer;
 import com.haloticket.event_service.member.entity.StaffAssignment;
@@ -22,6 +24,10 @@ import com.haloticket.event_service.member.model.StaffRole;
 import com.haloticket.event_service.event.repository.EventOrganizerRepository;
 import com.haloticket.event_service.event.repository.EventRepository;
 import com.haloticket.event_service.member.repository.StaffAssignmentRepository;
+import com.haloticket.event_service.organizer.entity.OrganizerMember;
+import com.haloticket.event_service.organizer.model.OrganizerMemberRole;
+import com.haloticket.event_service.organizer.model.OrganizerMembershipStatus;
+import com.haloticket.event_service.organizer.repository.OrganizerMemberRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -95,6 +101,7 @@ class BlogWorkflowAndIsolationTest {
     @MockitoBean DataInitializer dataInitializer;
     @MockitoBean DatabaseSchemaInitializer schemaInitializer;
     @MockitoBean UserServiceClient users;
+    @MockitoBean UserInternalServiceClient userInternalClient;
 
     String catMusicId;
     String catNewsId;
@@ -103,6 +110,8 @@ class BlogWorkflowAndIsolationTest {
     String eventLiveId;
     String eventPrivateId;
     String eventCancelledId;
+
+    @Autowired OrganizerMemberRepository organizationMembers;
 
     @BeforeEach
     void setUp() {
@@ -117,6 +126,7 @@ class BlogWorkflowAndIsolationTest {
         assignments.deleteAll();
         events.deleteAll();
         organizers.deleteAll();
+        organizationMembers.deleteAll();
         callerIds.clear();
 
         when(users.getOrganizerEligibility(anyString())).thenAnswer(call -> {
@@ -148,7 +158,10 @@ class BlogWorkflowAndIsolationTest {
         indie.setSlug("indie");
         tagIndieId = tags.save(indie).getId();
 
-        organizers.save(EventOrganizer.builder().userId("u-org-a").name("BTC Sao Mai").avatarUrl("https://cdn.example/a.png").build());
+        EventOrganizer defaultOrganizer = organizers.save(EventOrganizer.builder().userId("u-org-a")
+                .name("BTC Sao Mai").avatarUrl("https://cdn.example/a.png").build());
+        organizationMembers.save(OrganizerMember.builder().organizerId(defaultOrganizer.getId())
+                .userId("u-org-a").role(OrganizerMemberRole.OWNER).build());
 
         eventLiveId = saveEvent("Đêm nhạc Live", EventStatus.LIVE, false, "u-org-a");
         eventPrivateId = saveEvent("Sự kiện nội bộ", EventStatus.LIVE, true, "u-org-a");
@@ -184,6 +197,7 @@ class BlogWorkflowAndIsolationTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(json.writeValueAsString(Map.of(
                         "title", "Đêm nhạc mùa thu bản 1",
+                        "organizerProfileId", organizers.findByUserIdOrderByCreatedAtDesc("u-org-a").getFirst().getId(),
                         "excerpt", "Mô tả bản 1",
                         "content", doc("Nội dung bản một rất chi tiết", eventLiveId, eventPrivateId, eventCancelledId),
                         "categoryId", catMusicId,
@@ -212,6 +226,11 @@ class BlogWorkflowAndIsolationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.totalElements").value(1))
                 .andExpect(jsonPath("$.data.content[0].organizerName").value("BTC Sao Mai"));
+        when(userInternalClient.getUserById("u-org-a")).thenReturn(
+                InternalUserResponse.builder().id("u-org-a").fullName("Trần Công Minh").build());
+        mvc.perform(as(get("/api/admin/blog/moderation/" + rev1Id), "admin-1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.submittedByName").value("Trần Công Minh"));
         mvc.perform(as(get("/api/admin/blog/moderation").param("requestType", "EDIT"), "admin-1"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.totalElements").value(0));
@@ -231,6 +250,8 @@ class BlogWorkflowAndIsolationTest {
                 .andExpect(jsonPath("$.data.tags[0].slug").value("live-show"))
                 .andExpect(jsonPath("$.data.author.name").value("BTC Sao Mai"))
                 .andExpect(jsonPath("$.data.author.type").value("ORGANIZER"))
+                .andExpect(jsonPath("$.data.author.organizerProfileId").value(
+                        created.at("/data/organizerProfileId").asText()))
                 .andExpect(jsonPath("$.data.isFeatured").value(false))
                 .andExpect(jsonPath("$.data.relatedEventIds.length()").value(1))
                 .andExpect(jsonPath("$.data.relatedEventIds[0]").value(eventLiveId))
@@ -561,12 +582,31 @@ class BlogWorkflowAndIsolationTest {
     }
 
     @Test
+    void aProfilePostIsNoLongerManageableAfterRevokingTheMembership() throws Exception {
+        EventOrganizer org = organizers.findByUserIdOrderByCreatedAtDesc("u-org-a").getFirst();
+        JsonNode created = performJson(as(post("/api/organizer/blog/posts").contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(Map.of(
+                        "title", "Organization-only post", "content", doc("Content"), "organizerProfileId", org.getId()))),
+                "org-a"), 201);
+        String id = created.at("/data/id").asText();
+        OrganizerMember member = organizationMembers.findByOrganizerIdAndUserId(org.getId(), "u-org-a").orElseThrow();
+        member.setMembershipStatus(OrganizerMembershipStatus.REVOKED);
+        organizationMembers.save(member);
+
+        mvc.perform(as(get("/api/organizer/blog/posts/" + id), "org-a")).andExpect(status().isNotFound());
+        mvc.perform(as(get("/api/organizer/blog/posts"), "org-a")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalElements").value(0));
+    }
+
+    @Test
     void organizerProfileResolutionAndAdminDateRangeFilteringWork() throws Exception {
         EventOrganizer chosenOrg = organizers.save(EventOrganizer.builder()
                 .userId("u-org-a")
                 .name("BTC Hoàng Hôn")
                 .avatarUrl("https://cdn.example/sunset.png")
                 .build());
+        organizationMembers.save(OrganizerMember.builder().organizerId(chosenOrg.getId())
+                .userId("u-org-a").role(OrganizerMemberRole.OWNER).build());
         EventOrganizer eventOrg = organizers.save(EventOrganizer.builder()
                 .userId("u-org-other")
                 .name("BTC Sự Kiện Riêng")
