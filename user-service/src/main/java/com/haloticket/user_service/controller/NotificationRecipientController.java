@@ -1,5 +1,6 @@
 package com.haloticket.user_service.controller;
 
+import com.haloticket.user_service.enums.Role;
 import com.haloticket.user_service.enums.UserStatus;
 import com.haloticket.user_service.repository.UserRepository;
 import org.springframework.beans.factory.annotation.Value;
@@ -77,6 +78,14 @@ public class NotificationRecipientController {
         requireInternal(token);
         if (ids.size() > MAX_PAGE) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "INVALID_PAGE_SIZE");
         return ids.isEmpty() ? List.of() : users.matchActiveNotificationBuyerIds(UserStatus.ACTIVE, atDatabaseTime(cutoff), ids);
+    }
+
+    @GetMapping("/admins")
+    public List<String> activeAdminIds(@RequestHeader(name = TOKEN_HEADER, required = false) String token,
+                                       @RequestParam(defaultValue = "200") int limit) {
+        requireInternal(token);
+        if (limit < 1 || limit > MAX_PAGE) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "INVALID_PAGE_SIZE");
+        return users.findActiveUserIdsByRole(Role.ADMIN, UserStatus.ACTIVE, PageRequest.of(0, limit));
     }
 
     private void requireInternal(String token) {
