@@ -24,6 +24,9 @@ public interface TicketAttendanceClient {
     @GetMapping("/users/{userId}")
     List<UserAttendanceRecord> getUserAttendances(@PathVariable("userId") String userId);
 
+    @GetMapping("/events/{eventId}/attendees")
+    List<EventAttendeeRecord> getEventAttendees(@PathVariable("eventId") String eventId);
+
     record AttendanceVerificationResponse(
             boolean hasOwnedTicket,
             boolean hasValidCheckin,
@@ -41,6 +44,13 @@ public interface TicketAttendanceClient {
 
     record UserAttendanceRecord(
             String eventId,
+            String ticketId,
+            String showtimeId,
+            LocalDateTime checkedInAt
+    ) {}
+
+    record EventAttendeeRecord(
+            String userId,
             String ticketId,
             String showtimeId,
             LocalDateTime checkedInAt

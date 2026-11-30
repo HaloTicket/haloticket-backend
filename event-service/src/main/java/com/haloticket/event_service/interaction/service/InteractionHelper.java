@@ -13,7 +13,10 @@ import com.haloticket.event_service.shared.client.InternalUserResponse;
 import com.haloticket.event_service.shared.client.UserInternalServiceClient;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 
@@ -62,6 +65,44 @@ public class InteractionHelper {
         if (dateFrom != null) date.gte(toInstant(dateFrom.atStartOfDay()));
         if (dateTo != null) date.lt(toInstant(dateTo.plusDays(1).atStartOfDay()));
         criteria.add(date);
+    }
+
+    record SortOrderValue(String field, Sort.Direction direction, Object value) {}
+
+    static boolean existsWithId(MongoTemplate mongoTemplate, List<Criteria> baseCriteria, String id, Class<?> entityClass) {
+        List<Criteria> check = new ArrayList<>(baseCriteria);
+        check.add(Criteria.where("_id").is(id));
+        return mongoTemplate.exists(new Query(new Criteria().andOperator(check.toArray(new Criteria[0]))), entityClass);
+    }
+
+    static long countBefore(
+            MongoTemplate mongoTemplate,
+            List<Criteria> baseCriteria,
+            List<SortOrderValue> orders,
+            String id,
+            Class<?> entityClass) {
+        List<Criteria> branches = new ArrayList<>();
+        List<Criteria> equalPrefix = new ArrayList<>();
+        for (SortOrderValue order : orders) {
+            if (order.value() == null) {
+                continue;
+            }
+            Criteria strictlyBetter = order.direction() == Sort.Direction.ASC
+                    ? Criteria.where(order.field()).lt(order.value())
+                    : Criteria.where(order.field()).gt(order.value());
+            List<Criteria> branch = new ArrayList<>(equalPrefix);
+            branch.add(strictlyBetter);
+            branches.add(branch.size() == 1 ? branch.get(0) : new Criteria().andOperator(branch.toArray(new Criteria[0])));
+            equalPrefix.add(Criteria.where(order.field()).is(order.value()));
+        }
+        List<Criteria> idBranch = new ArrayList<>(equalPrefix);
+        idBranch.add(Criteria.where("_id").lt(id));
+        branches.add(idBranch.size() == 1 ? idBranch.get(0) : new Criteria().andOperator(idBranch.toArray(new Criteria[0])));
+
+        Criteria before = branches.size() == 1 ? branches.get(0) : new Criteria().orOperator(branches.toArray(new Criteria[0]));
+        List<Criteria> rankCriteria = new ArrayList<>(baseCriteria);
+        rankCriteria.add(before);
+        return mongoTemplate.count(new Query(new Criteria().andOperator(rankCriteria.toArray(new Criteria[0]))), entityClass);
     }
 
     public static String normalizeOptionalContent(String raw) {
@@ -137,7 +178,7 @@ public class InteractionHelper {
     public Map<String, Event> eventsById(Collection<String> eventIds) {
         if (eventIds == null || eventIds.isEmpty()) return Map.of();
         Map<String, Event> map = new HashMap<>();
-        eventRepository.findAllById(eventIds).forEach(e -> map.put(e.getId(), e));
+        eventRepository.findByIdInWithOrganizers(eventIds).forEach(e -> map.put(e.getId(), e));
         return map;
     }
 

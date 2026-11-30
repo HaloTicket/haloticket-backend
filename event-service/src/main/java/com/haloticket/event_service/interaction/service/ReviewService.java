@@ -4,6 +4,7 @@ import com.haloticket.event_service.event.entity.Event;
 import com.haloticket.event_service.event.entity.EventOrganizer;
 import com.haloticket.event_service.event.model.EventOrganizerStatus;
 import com.haloticket.event_service.event.repository.EventOrganizerRepository;
+import com.haloticket.event_service.interaction.config.InteractionMongoTx;
 import com.haloticket.event_service.interaction.document.InteractionReactionDocument;
 import com.haloticket.event_service.interaction.document.ReviewDocument;
 import com.haloticket.event_service.interaction.document.ReviewReplyDocument;
@@ -54,6 +55,7 @@ public class ReviewService {
     private final InteractionRateLimiter rateLimiter;
     private final InteractionPublicCache cache;
     private final InteractionNotificationService notificationService;
+    private final InteractionMongoTx interactionMongoTx;
     private final MongoTemplate mongoTemplate;
     private volatile Consumer<String> beforeUpdateReviewWriteHook;
 
@@ -95,20 +97,20 @@ public class ReviewService {
                 .verifiedAt(att.checkedInAt() != null ? InteractionHelper.toInstant(att.checkedInAt()) : now)
                 .build();
 
-        ReviewDocument doc = verified.softDeletedExisting();
-        if (doc != null) {
-            doc.setOrganizerId(verified.organizerId());
-            doc.setAttendanceReference(ref);
-            doc.setRating(request.rating());
-            doc.setContent(content);
-            doc.setMedia(media);
-            doc.setStatus(ReviewStatus.PUBLISHED);
-            doc.setHiddenReason(null);
-            doc.setDeletedAt(null);
-            doc.setUpdatedAt(now);
-            doc.setVersion(doc.getVersion() + 1);
+        ReviewDocument draft = verified.softDeletedExisting();
+        if (draft != null) {
+            draft.setOrganizerId(verified.organizerId());
+            draft.setAttendanceReference(ref);
+            draft.setRating(request.rating());
+            draft.setContent(content);
+            draft.setMedia(media);
+            draft.setStatus(ReviewStatus.PUBLISHED);
+            draft.setHiddenReason(null);
+            draft.setDeletedAt(null);
+            draft.setUpdatedAt(now);
+            draft.setVersion(draft.getVersion() + 1);
         } else {
-            doc = ReviewDocument.builder()
+            draft = ReviewDocument.builder()
                     .userId(userId)
                     .eventId(eventId)
                     .organizerId(verified.organizerId())
@@ -126,18 +128,31 @@ public class ReviewService {
                     .build();
         }
 
+        final ReviewDocument toSave = draft;
+        Event event = helper.eventsById(List.of(eventId)).get(eventId);
+        ReviewDocument doc;
         try {
-            doc = reviewRepository.save(doc);
-        } catch (DuplicateKeyException dup) {
-            throw new InteractionException(HttpStatus.CONFLICT, "REVIEW_ALREADY_EXISTS", "Bạn đã đánh giá sự kiện này");
+            doc = interactionMongoTx.execute(() -> {
+                ReviewDocument persisted;
+                try {
+                    persisted = reviewRepository.save(toSave);
+                } catch (DuplicateKeyException dup) {
+                    throw new InteractionException(HttpStatus.CONFLICT, "REVIEW_ALREADY_EXISTS", "Bạn đã đánh giá sự kiện này");
+                }
+                mediaService.markAttached(persisted.getId(), media);
+                recordRevision(persisted, userId);
+                notificationService.notifyReviewCreated(event, persisted);
+                return persisted;
+            });
+        } catch (RuntimeException ex) {
+            if (InteractionMongoTx.isWriteConflict(ex)) {
+                throw new InteractionException(HttpStatus.CONFLICT, "REVIEW_ALREADY_EXISTS", "Bạn đã đánh giá sự kiện này");
+            }
+            throw ex;
         }
 
-        mediaService.markAttached(doc.getId(), media);
-        recordRevision(doc, userId);
         ratingSummaryService.recomputeForReview(doc.getEventId(), doc.getOrganizerId());
         cache.evictEventAndOrganizer(doc.getEventId(), doc.getOrganizerId());
-        Event event = helper.eventsById(List.of(doc.getEventId())).get(doc.getEventId());
-        notificationService.notifyReviewCreated(event, doc);
         return toMyReviewItem(doc);
     }
 
@@ -240,38 +255,65 @@ public class ReviewService {
         if (helpful) {
             if (reactionRepository.findByTargetTypeAndTargetIdAndUserIdAndType(
                     ReactionTargetType.REVIEW, reviewId, userId, ReactionType.HELPFUL).isEmpty()) {
+                Event event = helper.eventsById(List.of(doc.getEventId())).get(doc.getEventId());
                 try {
-                    reactionRepository.save(InteractionReactionDocument.builder()
-                            .targetType(ReactionTargetType.REVIEW)
-                            .targetId(reviewId)
-                            .userId(userId)
-                            .type(ReactionType.HELPFUL)
-                            .createdAt(Instant.now())
-                            .build());
+                    interactionMongoTx.run(() -> {
+                        InteractionReactionDocument saved = reactionRepository.save(InteractionReactionDocument.builder()
+                                .targetType(ReactionTargetType.REVIEW)
+                                .targetId(reviewId)
+                                .userId(userId)
+                                .type(ReactionType.HELPFUL)
+                                .createdAt(Instant.now())
+                                .build());
+                        long updatedCount = reactionRepository.countByTargetTypeAndTargetIdAndType(
+                                ReactionTargetType.REVIEW, reviewId, ReactionType.HELPFUL);
+                        mongoTemplate.updateFirst(
+                                Query.query(Criteria.where("_id").is(doc.getId())),
+                                Update.update("helpfulCount", updatedCount),
+                                ReviewDocument.class);
+                        if (!userId.equals(doc.getUserId())) {
+                            notificationService.notifyReviewHelpful(event, doc, saved, userId);
+                        }
+                    });
                 } catch (DuplicateKeyException ignored) {
                     // Idempotent
+                } catch (RuntimeException ex) {
+                    if (!InteractionMongoTx.isWriteConflict(ex)) {
+                        throw ex;
+                    }
                 }
             }
         } else {
             reactionRepository.findByTargetTypeAndTargetIdAndUserIdAndType(
                     ReactionTargetType.REVIEW, reviewId, userId, ReactionType.HELPFUL)
-                    .ifPresent(reactionRepository::delete);
+                    .ifPresent(existing -> {
+                        reactionRepository.delete(existing);
+                        long updatedCount = reactionRepository.countByTargetTypeAndTargetIdAndType(
+                                ReactionTargetType.REVIEW, reviewId, ReactionType.HELPFUL);
+                        mongoTemplate.updateFirst(
+                                Query.query(Criteria.where("_id").is(doc.getId())),
+                                Update.update("helpfulCount", updatedCount),
+                                ReviewDocument.class);
+                    });
         }
 
         long count = reactionRepository.countByTargetTypeAndTargetIdAndType(
                 ReactionTargetType.REVIEW, reviewId, ReactionType.HELPFUL);
-        mongoTemplate.updateFirst(
-                Query.query(Criteria.where("_id").is(doc.getId())),
-                Update.update("helpfulCount", count),
-                ReviewDocument.class);
         cache.evictEventAndOrganizer(doc.getEventId(), doc.getOrganizerId());
         return new HelpfulStatusResponse(reviewId, count, helpful);
     }
 
     public PageResult<PublicReviewItem> listEventReviews(
             String eventId, Integer rating, Boolean hasMedia, String sortBy, int page, int pageSize, String viewerUserId) {
+        return listEventReviews(eventId, rating, hasMedia, sortBy, page, pageSize, null, viewerUserId);
+    }
+
+    public PageResult<PublicReviewItem> listEventReviews(
+            String eventId, Integer rating, Boolean hasMedia, String sortBy, int page, int pageSize,
+            String focusId, String viewerUserId) {
         int safePage = InteractionHelper.clampPage(page);
         int safeSize = InteractionHelper.clampPageSize(pageSize);
+        boolean hasFocus = focusId != null && !focusId.isBlank();
 
         Supplier<PageResult<PublicReviewItem>> loader = () -> {
             List<Criteria> criteria = new ArrayList<>();
@@ -283,10 +325,23 @@ public class ReviewService {
             if (Boolean.TRUE.equals(hasMedia)) {
                 criteria.add(Criteria.where("media.0").exists(true));
             }
-            return queryPublicReviews(criteria, sortBy, safePage, safeSize, viewerUserId);
+            int effectivePage = safePage;
+            if (hasFocus) {
+                ReviewDocument focused = resolveFocusedReview(focusId.trim(), criteria);
+                List<InteractionHelper.SortOrderValue> orders = "helpful".equalsIgnoreCase(sortBy)
+                        ? List.of(
+                                new InteractionHelper.SortOrderValue("helpfulCount", Sort.Direction.DESC, focused.getHelpfulCount()),
+                                new InteractionHelper.SortOrderValue("createdAt", Sort.Direction.DESC, focused.getCreatedAt()))
+                        : List.of(
+                                new InteractionHelper.SortOrderValue("createdAt", Sort.Direction.DESC, focused.getCreatedAt()));
+                long rank = InteractionHelper.countBefore(
+                        mongoTemplate, criteria, orders, focused.getId(), ReviewDocument.class);
+                effectivePage = (int) (rank / safeSize);
+            }
+            return queryPublicReviews(criteria, sortBy, effectivePage, safeSize, viewerUserId);
         };
 
-        if (viewerUserId == null || viewerUserId.isBlank()) {
+        if (!hasFocus && (viewerUserId == null || viewerUserId.isBlank())) {
             String filterSig = "r=" + rating + "|m=" + hasMedia + "|s=" + sortBy + "|p=" + safePage + "|n=" + safeSize;
             return cache.getOrLoadEventReviews(eventId, filterSig, loader);
         }
@@ -327,8 +382,29 @@ public class ReviewService {
     }
 
     public PageResult<MyReviewItem> listMyReviews(String userId, int page, int pageSize) {
+        return listMyReviews(userId, page, pageSize, null);
+    }
+
+    public PageResult<MyReviewItem> listMyReviews(String userId, int page, int pageSize, String focusId) {
         int safePage = InteractionHelper.clampPage(page);
         int safeSize = InteractionHelper.clampPageSize(pageSize);
+        if (focusId != null && !focusId.isBlank()) {
+            List<ReviewStatus> visibleStatuses = List.of(ReviewStatus.PUBLISHED, ReviewStatus.HIDDEN);
+            ReviewDocument focused = reviewRepository.findById(focusId.trim())
+                    .filter(r -> userId.equals(r.getUserId()) && visibleStatuses.contains(r.getStatus()))
+                    .orElseThrow(() -> new InteractionException(HttpStatus.NOT_FOUND, "INTERACTION_TARGET_NOT_FOUND"));
+            List<Criteria> myCriteria = List.of(
+                    Criteria.where("userId").is(userId),
+                    Criteria.where("status").in(visibleStatuses)
+            );
+            long rank = InteractionHelper.countBefore(
+                    mongoTemplate,
+                    myCriteria,
+                    List.of(new InteractionHelper.SortOrderValue("createdAt", Sort.Direction.DESC, focused.getCreatedAt())),
+                    focused.getId(),
+                    ReviewDocument.class);
+            safePage = (int) (rank / safeSize);
+        }
         Page<ReviewDocument> pageRes = reviewRepository.findByUserIdAndStatusInOrderByCreatedAtDescIdAsc(
                 userId, List.of(ReviewStatus.PUBLISHED, ReviewStatus.HIDDEN), PageRequest.of(safePage, safeSize));
         List<ReviewDocument> docs = pageRes.getContent();
@@ -446,6 +522,22 @@ public class ReviewService {
                 d.getCreatedAt(),
                 d.getUpdatedAt()
         );
+    }
+
+    private ReviewDocument resolveFocusedReview(String focusId, List<Criteria> baseCriteria) {
+        ReviewDocument review = reviewRepository.findById(focusId).orElse(null);
+        if (review == null) {
+            ReviewReplyDocument reply = replyRepository.findById(focusId)
+                    .filter(r -> r.getStatus() == ReplyStatus.PUBLISHED)
+                    .orElse(null);
+            if (reply != null && reply.getReviewId() != null) {
+                review = reviewRepository.findById(reply.getReviewId()).orElse(null);
+            }
+        }
+        if (review == null || !InteractionHelper.existsWithId(mongoTemplate, baseCriteria, review.getId(), ReviewDocument.class)) {
+            throw new InteractionException(HttpStatus.NOT_FOUND, "INTERACTION_TARGET_NOT_FOUND");
+        }
+        return review;
     }
 
     private void recordRevision(ReviewDocument doc, String editedBy) {

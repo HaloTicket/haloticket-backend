@@ -76,3 +76,14 @@ aws:
 interaction:
   mongo:
     initialize: ${INTERACTION_MONGO_INITIALIZE:true}
+  notification:
+    kafka-topic: ${INTERACTION_NOTIFICATION_KAFKA_TOPIC:haloticket.interaction.notification.v1}
+    outbox-poll-ms: ${INTERACTION_NOTIFICATION_OUTBOX_POLL_MS:1000}
+    outbox-batch-size: ${INTERACTION_NOTIFICATION_OUTBOX_BATCH_SIZE:50}
+  review-reminder:
+    enabled: ${INTERACTION_REVIEW_REMINDER_ENABLED:true}
+    poll-ms: ${INTERACTION_REVIEW_REMINDER_POLL_MS:300000}
+    initial-delay-ms: ${INTERACTION_REVIEW_REMINDER_INITIAL_DELAY_MS:60000}
+    lookback-hours: ${INTERACTION_REVIEW_REMINDER_LOOKBACK_HOURS:48}
+    max-events-per-run: ${INTERACTION_REVIEW_REMINDER_MAX_EVENTS_PER_RUN:50}
+    attendee-batch-size: ${INTERACTION_REVIEW_REMINDER_ATTENDEE_BATCH_SIZE:200}

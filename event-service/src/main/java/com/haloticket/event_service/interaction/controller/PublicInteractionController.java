@@ -34,9 +34,10 @@ public class PublicInteractionController {
             @RequestParam(defaultValue = "newest") String sortBy,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "10") int pageSize,
+            @RequestParam(required = false) String focusId,
             @RequestHeader(value = "Authorization", required = false) String authorization) {
         return ResponseEntity.ok(reviewService.listEventReviews(
-                eventId, rating, hasMedia, sortBy, page, pageSize, optionalUserId(authorization)));
+                eventId, rating, hasMedia, sortBy, page, pageSize, focusId, optionalUserId(authorization)));
     }
 
     @GetMapping("/events/{eventId}/rating-summary")
@@ -72,8 +73,9 @@ public class PublicInteractionController {
             @PathVariable String eventId,
             @RequestParam(required = false) String keyword,
             @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "10") int pageSize) {
-        return ResponseEntity.ok(commentService.listEventQuestions(eventId, keyword, page, pageSize));
+            @RequestParam(defaultValue = "10") int pageSize,
+            @RequestParam(required = false) String focusId) {
+        return ResponseEntity.ok(commentService.listEventQuestions(eventId, keyword, page, pageSize, focusId));
     }
 
     @GetMapping("/blog/posts/{postId}/comments")
@@ -82,8 +84,9 @@ public class PublicInteractionController {
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "10") int pageSize,
             @RequestParam(defaultValue = "newest") String sortBy,
+            @RequestParam(required = false) String focusId,
             @RequestHeader(value = "Authorization", required = false) String authorization) {
-        return ResponseEntity.ok(commentService.listBlogComments(postId, page, pageSize, sortBy, optionalUserId(authorization)));
+        return ResponseEntity.ok(commentService.listBlogComments(postId, page, pageSize, sortBy, focusId, optionalUserId(authorization)));
     }
 
     private String optionalUserId(String authorization) {

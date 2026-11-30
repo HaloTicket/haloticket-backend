@@ -48,8 +48,9 @@ public class CustomerInteractionController {
     public ResponseEntity<PageResult<MyReviewItem>> listMyReviews(
             @RequestHeader("Authorization") String authorization,
             @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "10") int pageSize) {
-        return ResponseEntity.ok(reviewService.listMyReviews(callers.userId(authorization), page, pageSize));
+            @RequestParam(defaultValue = "10") int pageSize,
+            @RequestParam(required = false) String focusId) {
+        return ResponseEntity.ok(reviewService.listMyReviews(callers.userId(authorization), page, pageSize, focusId));
     }
 
     @GetMapping("/me/reviews/eligible-events")

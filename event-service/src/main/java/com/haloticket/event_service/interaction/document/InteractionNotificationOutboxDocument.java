@@ -29,6 +29,8 @@ public class InteractionNotificationOutboxDocument {
     private String status;
     private int retryCount;
     private Instant nextAttemptAt;
+    private Instant leaseUntil;
+    private String leaseToken;
     private Instant createdAt;
     private Instant publishedAt;
 }

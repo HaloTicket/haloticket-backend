@@ -37,7 +37,8 @@ class RepositoryQueriesTest {
         "com.haloticket.event_service.event.entity",
         "com.haloticket.event_service.catalogconfig.entity",
         "com.haloticket.event_service.member.entity",
-        "com.haloticket.event_service.voucher.entity"
+        "com.haloticket.event_service.voucher.entity",
+        "com.haloticket.event_service.blog.entity"
     })
     @EnableJpaRepositories({
         "com.haloticket.event_service.event.repository",

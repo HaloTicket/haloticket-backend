@@ -35,10 +35,11 @@ public class OrganizerInteractionController {
             @RequestParam(defaultValue = "createdAt") String sortBy,
             @RequestParam(defaultValue = "DESC") String sortDirection,
             @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "10") int pageSize) {
+            @RequestParam(defaultValue = "10") int pageSize,
+            @RequestParam(required = false) String focusId) {
         return ResponseEntity.ok(organizerReviewService.listScopedReviews(
                 callers.userId(authorization), organizerId, eventId, rating, replyStatus,
-                keyword, dateFrom, dateTo, sortBy, sortDirection, page, pageSize));
+                keyword, dateFrom, dateTo, sortBy, sortDirection, page, pageSize, focusId));
     }
 
     @GetMapping("/reviews/summary")
@@ -62,10 +63,11 @@ public class OrganizerInteractionController {
             @RequestParam(defaultValue = "createdAt") String sortBy,
             @RequestParam(defaultValue = "DESC") String sortDirection,
             @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "10") int pageSize) {
+            @RequestParam(defaultValue = "10") int pageSize,
+            @RequestParam(required = false) String focusId) {
         return ResponseEntity.ok(organizerReviewService.listEventReviewsForOrganizer(
                 eventId, callers.userId(authorization), rating, replyStatus, keyword,
-                dateFrom, dateTo, sortBy, sortDirection, page, pageSize));
+                dateFrom, dateTo, sortBy, sortDirection, page, pageSize, focusId));
     }
 
     @GetMapping("/events/{eventId}/questions")
@@ -77,9 +79,10 @@ public class OrganizerInteractionController {
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate dateFrom,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate dateTo,
             @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "10") int pageSize) {
+            @RequestParam(defaultValue = "10") int pageSize,
+            @RequestParam(required = false) String focusId) {
         return ResponseEntity.ok(commentService.listEventQuestionsForOrganizer(
-                eventId, callers.userId(authorization), keyword, answered, dateFrom, dateTo, page, pageSize));
+                eventId, callers.userId(authorization), keyword, answered, dateFrom, dateTo, page, pageSize, focusId));
     }
 
     @PostMapping("/reviews/{reviewId}/reply")

@@ -30,6 +30,8 @@ public class CommentDocument {
 
     private String parentId;
     private String rootId;
+    private String replyToCommentId;
+    private String replyToUserId;
 
     private String content;
     private CommentStatus status;

@@ -10,6 +10,9 @@ import com.haloticket.event_service.event.entity.EventShowtime;
 import com.haloticket.event_service.event.repository.EventOrganizerRepository;
 import com.haloticket.event_service.event.repository.EventRepository;
 import com.haloticket.event_service.interaction.service.InteractionNotificationService;
+import com.haloticket.event_service.organizer.entity.OrganizerMember;
+import com.haloticket.event_service.organizer.model.OrganizerMembershipStatus;
+import com.haloticket.event_service.organizer.repository.OrganizerMemberRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -17,19 +20,17 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.time.ZoneId;
-import java.util.Comparator;
-import java.util.HashSet;
-import java.util.LinkedHashSet;
-import java.util.List;
-import java.util.Map;
-import java.util.Objects;
+import java.util.*;
 import java.util.stream.Collectors;
 
 @Component
 @RequiredArgsConstructor
 public class OrganizerFollowerNotifications {
+    private static final ZoneId VN_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
+
     private final OrganizerFollowService follows;
     private final EventOrganizerRepository organizers;
+    private final OrganizerMemberRepository organizerMembers;
     private final EventRepository events;
     private final BlogPostRepository posts;
     private final BlogRevisionRepository revisions;
@@ -39,7 +40,7 @@ public class OrganizerFollowerNotifications {
             initialDelayString = "${interaction.follow-notifications.poll-ms:60000}")
     @Transactional(readOnly = true)
     public void queueUpdates() {
-        queueUpdates(LocalDateTime.now());
+        queueUpdates(LocalDateTime.now(VN_ZONE));
     }
 
     void queueUpdates(LocalDateTime now) {
@@ -47,7 +48,7 @@ public class OrganizerFollowerNotifications {
         if (ids.isEmpty()) return;
         Map<String, EventOrganizer> profiles = organizers.findByIdIn(ids).stream()
                 .collect(Collectors.toMap(EventOrganizer::getId, organizer -> organizer));
-        ZoneId zone = ZoneId.systemDefault();
+        ZoneId zone = VN_ZONE;
         List<BlogPost> recent = posts.findRecentFollowerPosts(ids, now.minusDays(7), now);
         List<String> revisionIds = recent.stream().map(BlogPost::getPublishedRevisionId).distinct().toList();
         Map<String, BlogRevision> published = revisions.findAllById(revisionIds).stream()
@@ -56,7 +57,15 @@ public class OrganizerFollowerNotifications {
             EventOrganizer profile = profiles.get(post.getOrganizerProfileId());
             BlogRevision revision = published.get(post.getPublishedRevisionId());
             if (profile == null || revision == null) continue;
-            for (String user : follows.recipients(profile, post.getPublishedAt().atZone(zone).toInstant(), post.getAuthorId())) {
+            Set<String> excluded = new HashSet<>();
+            if (post.getAuthorId() != null) excluded.add(post.getAuthorId());
+            if (post.getOrganizerId() != null) excluded.add(post.getOrganizerId());
+            for (OrganizerMember member : organizerMembers.findByOrganizerIdOrderByCreatedAtAsc(profile.getId())) {
+                if (member.getMembershipStatus() == OrganizerMembershipStatus.ACTIVE && member.getUserId() != null) {
+                    excluded.add(member.getUserId());
+                }
+            }
+            for (String user : follows.recipients(profile, post.getPublishedAt().atZone(zone).toInstant(), excluded)) {
                 notifications.notifyFollowedPost(user, profile, post, revision);
             }
         }

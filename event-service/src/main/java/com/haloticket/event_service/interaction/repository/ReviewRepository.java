@@ -16,6 +16,8 @@ public interface ReviewRepository extends MongoRepository<ReviewDocument, String
 
     List<ReviewDocument> findByEventIdAndStatus(String eventId, ReviewStatus status);
 
+    List<ReviewDocument> findByEventIdAndStatusIn(String eventId, Collection<ReviewStatus> statuses);
+
     List<ReviewDocument> findByOrganizerIdAndStatus(String organizerId, ReviewStatus status);
 
     List<ReviewDocument> findByUserIdAndStatusIn(String userId, Collection<ReviewStatus> statuses);

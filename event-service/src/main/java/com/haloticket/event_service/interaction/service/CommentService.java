@@ -1,12 +1,15 @@
 package com.haloticket.event_service.interaction.service;
 
 import com.haloticket.event_service.blog.entity.BlogPost;
+import com.haloticket.event_service.blog.entity.BlogRevision;
 import com.haloticket.event_service.blog.model.BlogModel;
 import com.haloticket.event_service.blog.repository.BlogPostRepository;
+import com.haloticket.event_service.blog.repository.BlogRevisionRepository;
 import com.haloticket.event_service.event.entity.Event;
 import com.haloticket.event_service.event.entity.EventOrganizer;
 import com.haloticket.event_service.event.model.EventStatus;
 import com.haloticket.event_service.event.repository.EventRepository;
+import com.haloticket.event_service.interaction.config.InteractionMongoTx;
 import com.haloticket.event_service.interaction.document.CommentDocument;
 import com.haloticket.event_service.interaction.document.InteractionReactionDocument;
 import com.haloticket.event_service.interaction.dto.InteractionDtos.*;
@@ -50,30 +53,48 @@ public class CommentService {
     private final CommentRepository commentRepository;
     private final InteractionReactionRepository reactionRepository;
     private final BlogPostRepository blogPostRepository;
+    private final BlogRevisionRepository blogRevisionRepository;
     private final EventRepository eventRepository;
     private final OrganizerAccessService organizerAccessService;
     private final InteractionHelper helper;
     private final InteractionRateLimiter rateLimiter;
     private final InteractionNotificationService notificationService;
+    private final InteractionMongoTx interactionMongoTx;
     private final MongoTemplate mongoTemplate;
 
     public PageResult<CommentItem> listBlogComments(
             String postIdOrSlug, int page, int pageSize, String sortBy, String viewerUserId) {
+        return listBlogComments(postIdOrSlug, page, pageSize, sortBy, null, viewerUserId);
+    }
+
+    public PageResult<CommentItem> listBlogComments(
+            String postIdOrSlug, int page, int pageSize, String sortBy, String focusId, String viewerUserId) {
         String postId = validatePublicTarget(CommentTargetType.BLOG_POST, postIdOrSlug);
         Sort.Direction direction = "oldest".equalsIgnoreCase(sortBy) ? Sort.Direction.ASC : Sort.Direction.DESC;
-        return listTopLevel(CommentTargetType.BLOG_POST, postId, null, page, pageSize, direction, viewerUserId, List.of());
+        return listTopLevel(CommentTargetType.BLOG_POST, postId, null, page, pageSize, direction, focusId, viewerUserId, List.of());
     }
 
     public PageResult<CommentItem> listEventQuestions(String eventId, String keyword, int page, int pageSize) {
+        return listEventQuestions(eventId, keyword, page, pageSize, null);
+    }
+
+    public PageResult<CommentItem> listEventQuestions(
+            String eventId, String keyword, int page, int pageSize, String focusId) {
         Event event = eventRepository.findById(eventId)
                 .filter(CommentService::isPublicEvent)
                 .orElseThrow(() -> new InteractionException(HttpStatus.NOT_FOUND, "INVALID_INTERACTION_TARGET", "Không tìm thấy sự kiện công khai"));
-        return listTopLevel(CommentTargetType.EVENT, event.getId(), keyword, page, pageSize, Sort.Direction.DESC, null, List.of());
+        return listTopLevel(CommentTargetType.EVENT, event.getId(), keyword, page, pageSize, Sort.Direction.DESC, focusId, null, List.of());
     }
 
     public PageResult<CommentItem> listEventQuestionsForOrganizer(
             String eventId, String userId, String keyword, Boolean answered, LocalDate dateFrom, LocalDate dateTo,
             int page, int pageSize) {
+        return listEventQuestionsForOrganizer(eventId, userId, keyword, answered, dateFrom, dateTo, page, pageSize, null);
+    }
+
+    public PageResult<CommentItem> listEventQuestionsForOrganizer(
+            String eventId, String userId, String keyword, Boolean answered, LocalDate dateFrom, LocalDate dateTo,
+            int page, int pageSize, String focusId) {
         Event event = eventRepository.findById(eventId)
                 .orElseThrow(() -> new InteractionException(HttpStatus.NOT_FOUND, "EVENT_NOT_FOUND"));
         if (!organizerAccessService.canAccessEventInteraction(
@@ -89,7 +110,7 @@ public class CommentService {
             List<String> answeredIds = mongoTemplate.findDistinct(officialReplies, "parentId", CommentDocument.class, String.class);
             filters.add(answered ? Criteria.where("id").in(answeredIds) : Criteria.where("id").nin(answeredIds));
         }
-        return listTopLevel(CommentTargetType.EVENT, eventId, keyword, page, pageSize, Sort.Direction.DESC, null, filters);
+        return listTopLevel(CommentTargetType.EVENT, eventId, keyword, page, pageSize, Sort.Direction.DESC, focusId, null, filters);
     }
 
     public CommentLikeResponse setBlogCommentLike(String commentId, String userId, boolean liked) {
@@ -107,11 +128,31 @@ public class CommentService {
         if (!liked) {
             reaction.ifPresent(reactionRepository::delete);
         } else if (reaction.isEmpty()) {
+            BlogPost post = blogPostRepository.findById(comment.getTargetId()).orElse(null);
+            BlogRevision revision = post != null && post.getPublishedRevisionId() != null
+                    ? blogRevisionRepository.findById(post.getPublishedRevisionId()).orElse(null)
+                    : null;
             try {
-                reactionRepository.save(InteractionReactionDocument.builder().targetType(ReactionTargetType.COMMENT)
-                        .targetId(commentId).userId(userId).type(ReactionType.LIKE).createdAt(Instant.now()).build());
+                interactionMongoTx.run(() -> {
+                    InteractionReactionDocument saved = reactionRepository.save(InteractionReactionDocument.builder()
+                            .targetType(ReactionTargetType.COMMENT)
+                            .targetId(commentId)
+                            .userId(userId)
+                            .type(ReactionType.LIKE)
+                            .createdAt(Instant.now())
+                            .build());
+                    if (comment.getAuthorId() != null
+                            && !userId.equals(comment.getAuthorId())
+                            && comment.getAuthorType() != CommentAuthorType.ORGANIZER) {
+                        notificationService.notifyBlogCommentLiked(post, revision, comment, saved, userId);
+                    }
+                });
             } catch (DuplicateKeyException ignored) {
                 // An overlapping request already created the same like.
+            } catch (RuntimeException ex) {
+                if (!InteractionMongoTx.isWriteConflict(ex)) {
+                    throw ex;
+                }
             }
         }
         return new CommentLikeResponse(
@@ -135,28 +176,50 @@ public class CommentService {
 
         String parentId = null;
         String rootId = null;
+        String replyToCommentId = null;
+        String replyToUserId = null;
+        CommentDocument directParent = null;
         CommentDocument rootDoc = null;
         if (request.parentId() != null && !request.parentId().isBlank()) {
-            CommentDocument parent = commentRepository.findById(request.parentId().trim())
+            directParent = commentRepository.findById(request.parentId().trim())
                     .filter(c -> c.getStatus() == CommentStatus.PUBLISHED)
                     .orElseThrow(() -> new InteractionException(HttpStatus.NOT_FOUND, "INVALID_INTERACTION_TARGET", "Không tìm thấy bình luận cha"));
-            if (parent.getTargetType() != targetType || !canonicalTargetId.equals(parent.getTargetId())) {
+            if (directParent.getTargetType() != targetType || !canonicalTargetId.equals(directParent.getTargetId())) {
                 throw new InteractionException(HttpStatus.BAD_REQUEST, "INVALID_INTERACTION_TARGET", "Bình luận cha không khớp đối tượng");
             }
             // Giới hạn hiển thị 1 cấp phản hồi bằng cách gắn về rootId
-            rootId = parent.getRootId() != null && !parent.getRootId().isBlank() ? parent.getRootId() : parent.getId();
+            rootId = directParent.getRootId() != null && !directParent.getRootId().isBlank()
+                    ? directParent.getRootId() : directParent.getId();
             parentId = rootId;
-            rootDoc = rootId.equals(parent.getId()) ? parent : commentRepository.findById(rootId).orElse(parent);
+            rootDoc = rootId.equals(directParent.getId())
+                    ? directParent
+                    : commentRepository.findById(rootId).orElse(directParent);
+            if (!directParent.getId().equals(rootId)) {
+                replyToCommentId = directParent.getId();
+                replyToUserId = directParent.getAuthorId();
+            }
         }
 
+        BlogPost blogPost = targetType == CommentTargetType.BLOG_POST
+                ? blogPostRepository.findById(canonicalTargetId).orElse(null)
+                : null;
+        BlogRevision blogRevision = blogPost != null && blogPost.getPublishedRevisionId() != null
+                ? blogRevisionRepository.findById(blogPost.getPublishedRevisionId()).orElse(null)
+                : null;
+        Event event = targetType == CommentTargetType.EVENT
+                ? eventRepository.findByIdInWithOrganizers(List.of(canonicalTargetId)).stream().findFirst().orElse(null)
+                : null;
+
         Instant now = Instant.now();
-        CommentDocument doc = CommentDocument.builder()
+        CommentDocument draft = CommentDocument.builder()
                 .targetType(targetType)
                 .targetId(canonicalTargetId)
                 .authorId(userId)
                 .authorType(CommentAuthorType.USER)
                 .parentId(parentId)
                 .rootId(rootId)
+                .replyToCommentId(replyToCommentId)
+                .replyToUserId(replyToUserId)
                 .content(content)
                 .status(CommentStatus.PUBLISHED)
                 .replyCount(0)
@@ -165,16 +228,28 @@ public class CommentService {
                 .createdAt(now)
                 .updatedAt(now)
                 .build();
-        doc = commentRepository.save(doc);
 
-        if (rootDoc != null) {
-            rootDoc.setReplyCount(rootDoc.getReplyCount() + 1);
-            commentRepository.save(rootDoc);
-        } else if (targetType == CommentTargetType.EVENT) {
-            Event event = eventRepository.findById(canonicalTargetId).orElse(null);
-            notificationService.notifyEventQuestionCreated(event, doc);
-        }
-        return mapSingleComment(doc, List.of());
+        final CommentDocument finalDirectParent = directParent;
+        final CommentDocument finalRootDoc = rootDoc;
+        CommentDocument saved = interactionMongoTx.execute(() -> {
+            CommentDocument persisted = commentRepository.save(draft);
+            if (finalRootDoc != null) {
+                finalRootDoc.setReplyCount(finalRootDoc.getReplyCount() + 1);
+                commentRepository.save(finalRootDoc);
+                if (targetType == CommentTargetType.BLOG_POST) {
+                    notificationService.notifyBlogCommentReplied(blogPost, blogRevision, finalRootDoc, finalDirectParent, persisted);
+                } else {
+                    notificationService.notifyEventQuestionCustomerReplied(event, finalRootDoc, finalDirectParent, persisted);
+                }
+            } else if (targetType == CommentTargetType.BLOG_POST) {
+                notificationService.notifyBlogCommentCreated(blogPost, blogRevision, persisted);
+            } else if (targetType == CommentTargetType.EVENT) {
+                notificationService.notifyEventQuestionCreated(event, persisted);
+            }
+            return persisted;
+        });
+
+        return mapSingleComment(saved, List.of());
     }
 
     public CommentItem replyToQuestionAsOrganizer(String questionId, String userId, String rawContent) {
@@ -183,7 +258,8 @@ public class CommentService {
                 .filter(c -> c.getStatus() != CommentStatus.DELETED && c.getTargetType() == CommentTargetType.EVENT)
                 .orElseThrow(() -> new InteractionException(HttpStatus.NOT_FOUND, "INVALID_INTERACTION_TARGET", "Không tìm thấy câu hỏi"));
 
-        Event event = eventRepository.findById(target.getTargetId())
+        Event event = eventRepository.findByIdInWithOrganizers(List.of(target.getTargetId())).stream()
+                .findFirst()
                 .orElseThrow(() -> new InteractionException(HttpStatus.NOT_FOUND, "EVENT_NOT_FOUND"));
         if (!organizerAccessService.canAccessEventInteraction(
                 userId, event, Permission.QUESTION_REPLY, OrganizerPermission.QUESTION_REPLY, EventAccessService.isPlatformAdmin())) {
@@ -195,7 +271,7 @@ public class CommentService {
         String organizerId = OrganizerAccessService.resolvePrimaryOrganizerId(event);
 
         Instant now = Instant.now();
-        CommentDocument reply = CommentDocument.builder()
+        CommentDocument draftReply = CommentDocument.builder()
                 .targetType(CommentTargetType.EVENT)
                 .targetId(event.getId())
                 .organizerId(organizerId)
@@ -211,14 +287,16 @@ public class CommentService {
                 .createdAt(now)
                 .updatedAt(now)
                 .build();
-        reply = commentRepository.save(reply);
 
-        rootDoc.setReplyCount(rootDoc.getReplyCount() + 1);
-        commentRepository.save(rootDoc);
+        CommentDocument savedReply = interactionMongoTx.execute(() -> {
+            CommentDocument persisted = commentRepository.save(draftReply);
+            rootDoc.setReplyCount(rootDoc.getReplyCount() + 1);
+            commentRepository.save(rootDoc);
+            notificationService.notifyEventQuestionOrganizerReplied(event, rootDoc, persisted);
+            return persisted;
+        });
 
-        notificationService.notifyEventQuestionReplied(event, rootDoc, reply);
-
-        return mapSingleComment(reply, List.of());
+        return mapSingleComment(savedReply, List.of());
     }
 
     public CommentItem updateComment(String commentId, String userId, String rawContent) {
@@ -262,7 +340,7 @@ public class CommentService {
 
     private PageResult<CommentItem> listTopLevel(
             CommentTargetType targetType, String targetId, String keyword, int page, int pageSize,
-            Sort.Direction direction, String viewerUserId, List<Criteria> filters) {
+            Sort.Direction direction, String focusId, String viewerUserId, List<Criteria> filters) {
         int safePage = InteractionHelper.clampPage(page);
         int safeSize = InteractionHelper.clampPageSize(pageSize);
 
@@ -273,6 +351,17 @@ public class CommentService {
         criteria.add(Criteria.where("parentId").isNull());
         if (keyword != null && !keyword.isBlank()) {
             criteria.add(Criteria.where("content").regex(Pattern.quote(keyword.trim()), "i"));
+        }
+
+        if (focusId != null && !focusId.isBlank()) {
+            CommentDocument root = resolveFocusedRootComment(targetType, targetId, focusId.trim(), criteria);
+            long rank = InteractionHelper.countBefore(
+                    mongoTemplate,
+                    criteria,
+                    List.of(new InteractionHelper.SortOrderValue("createdAt", direction, root.getCreatedAt())),
+                    root.getId(),
+                    CommentDocument.class);
+            safePage = (int) (rank / safeSize);
         }
 
         Criteria combined = new Criteria().andOperator(criteria.toArray(new Criteria[0]));
@@ -309,6 +398,28 @@ public class CommentService {
                 .map(p -> toItem(p, usersMap, orgsMap, repliesByParent.getOrDefault(p.getId(), List.of()), likes))
                 .toList();
         return InteractionHelper.pageResult(items, safePage, safeSize, total);
+    }
+
+    private CommentDocument resolveFocusedRootComment(
+            CommentTargetType targetType, String targetId, String focusId, List<Criteria> topLevelCriteria) {
+        CommentDocument target = commentRepository.findById(focusId)
+                .filter(c -> c.getTargetType() == targetType
+                        && targetId.equals(c.getTargetId())
+                        && c.getStatus() == CommentStatus.PUBLISHED)
+                .orElseThrow(() -> new InteractionException(HttpStatus.NOT_FOUND, "INTERACTION_TARGET_NOT_FOUND"));
+        CommentDocument root = target;
+        if (target.getParentId() != null && !target.getParentId().isBlank()) {
+            root = commentRepository.findById(target.getParentId())
+                    .filter(parent -> parent.getTargetType() == targetType
+                            && targetId.equals(parent.getTargetId())
+                            && parent.getStatus() == CommentStatus.PUBLISHED
+                            && parent.getParentId() == null)
+                    .orElseThrow(() -> new InteractionException(HttpStatus.NOT_FOUND, "INTERACTION_TARGET_NOT_FOUND"));
+        }
+        if (!InteractionHelper.existsWithId(mongoTemplate, topLevelCriteria, root.getId(), CommentDocument.class)) {
+            throw new InteractionException(HttpStatus.NOT_FOUND, "INTERACTION_TARGET_NOT_FOUND");
+        }
+        return root;
     }
 
     private CommentItem mapSingleComment(CommentDocument doc, List<CommentItem> replies) {

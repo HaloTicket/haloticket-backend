@@ -239,8 +239,10 @@ public class BlogPostService {
             media.requireUsable(allMedia(latest, analysis), null);
             post.setStatus(PostStatus.PUBLISHED);
             posts.save(post);
-            log(post, latest.getId(), Action.RESTORE, PostStatus.UNPUBLISHED.name(), PostStatus.PUBLISHED.name(), actor, null);
-            emit(BlogDomainEvent.Type.PUBLISHED, post, latest.getId(), actor, null);
+            String reason = request.reason() == null ? null : request.reason().trim();
+            if (reason != null && reason.isEmpty()) reason = null;
+            log(post, latest.getId(), Action.RESTORE, PostStatus.UNPUBLISHED.name(), PostStatus.PUBLISHED.name(), actor, reason);
+            emit(BlogDomainEvent.Type.RESTORED, post, latest.getId(), actor, reason);
         } else {
             throw conflict("BLOG_INVALID_STATE", "nothing to publish: latest revision is " + latest.getStatus());
         }

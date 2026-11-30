@@ -92,4 +92,40 @@ public interface EventRepository extends JpaRepository<Event, String>, JpaSpecif
             """)
     List<Event> findUpcomingFollowerSales(@Param("organizerIds") Collection<String> organizerIds,
                                         @Param("now") LocalDateTime now, @Param("until") LocalDateTime until);
+
+    /**
+     * ID các sự kiện ứng viên đã kết thúc hoàn toàn (kể cả mọi suất diễn) trong cửa sổ lookback,
+     * phân trang theo con trỏ keyset {@code e.id > :afterEventId} để tránh bỏ sót hoặc lặp lại trang đầu.
+     */
+    @Query("""
+            select e.id from Event e
+            where e.eventStatus in (
+                com.haloticket.event_service.event.model.EventStatus.APPROVED,
+                com.haloticket.event_service.event.model.EventStatus.LIVE,
+                com.haloticket.event_service.event.model.EventStatus.COMPLETED
+            )
+            and not exists (
+                select s.id from EventShowtime s
+                where s.event = e and s.endTime is not null and s.endTime > :now
+            )
+            and (e.endTime is null or e.endTime <= :now)
+            and (
+                (e.endTime is not null and e.endTime >= :windowStart)
+                or exists (
+                    select s2.id from EventShowtime s2
+                    where s2.event = e and s2.endTime is not null and s2.endTime >= :windowStart and s2.endTime <= :now
+                )
+            )
+            and e.id > :afterEventId
+            order by e.id asc
+            """)
+    List<String> findCompletedCandidateEventIds(
+            @Param("windowStart") LocalDateTime windowStart,
+            @Param("now") LocalDateTime now,
+            @Param("afterEventId") String afterEventId,
+            Pageable pageable);
+
+    /** Nạp các sự kiện theo danh sách id kèm suất diễn để kiểm tra thời điểm kết thúc thực tế. */
+    @Query("select distinct e from Event e left join fetch e.showtimes where e.id in :ids")
+    List<Event> findByIdInWithShowtimes(@Param("ids") Collection<String> ids);
 }

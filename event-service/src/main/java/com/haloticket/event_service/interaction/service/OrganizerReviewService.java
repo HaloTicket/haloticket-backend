@@ -3,6 +3,7 @@ package com.haloticket.event_service.interaction.service;
 import com.haloticket.event_service.event.entity.Event;
 import com.haloticket.event_service.event.entity.EventOrganizer;
 import com.haloticket.event_service.event.repository.EventRepository;
+import com.haloticket.event_service.interaction.config.InteractionMongoTx;
 import com.haloticket.event_service.interaction.document.ReviewDocument;
 import com.haloticket.event_service.interaction.document.ReviewReplyDocument;
 import com.haloticket.event_service.interaction.dto.InteractionDtos.*;
@@ -45,20 +46,36 @@ public class OrganizerReviewService {
     private final InteractionHelper helper;
     private final InteractionPublicCache cache;
     private final InteractionNotificationService notificationService;
+    private final InteractionMongoTx interactionMongoTx;
     private final MongoTemplate mongoTemplate;
 
     public PageResult<OrganizerReviewItem> listScopedReviews(
             String userId, String organizerId, String eventId, Integer rating, String replyStatus,
             String keyword, LocalDate dateFrom, LocalDate dateTo, String sortBy, String sortDirection,
             int page, int pageSize) {
+        return listScopedReviews(userId, organizerId, eventId, rating, replyStatus, keyword,
+                dateFrom, dateTo, sortBy, sortDirection, page, pageSize, null);
+    }
+
+    public PageResult<OrganizerReviewItem> listScopedReviews(
+            String userId, String organizerId, String eventId, Integer rating, String replyStatus,
+            String keyword, LocalDate dateFrom, LocalDate dateTo, String sortBy, String sortDirection,
+            int page, int pageSize, String focusId) {
         Set<String> allowedEventIds = scopedEventIds(userId, organizerId, eventId);
         int safePage = InteractionHelper.clampPage(page);
         int safeSize = InteractionHelper.clampPageSize(pageSize);
+        boolean hasFocus = focusId != null && !focusId.isBlank();
         if (allowedEventIds.isEmpty()) {
+            if (hasFocus) {
+                throw new InteractionException(HttpStatus.NOT_FOUND, "INTERACTION_TARGET_NOT_FOUND");
+            }
             return InteractionHelper.pageResult(List.of(), safePage, safeSize, 0);
         }
 
         List<Criteria> criteria = buildCriteria(allowedEventIds, rating, replyStatus, keyword, dateFrom, dateTo);
+        if (hasFocus) {
+            safePage = resolveFocusedPage(focusId.trim(), criteria, sortBy, sortDirection, safeSize);
+        }
         Criteria combined = new Criteria().andOperator(criteria.toArray(new Criteria[0]));
         long total = mongoTemplate.count(new Query(combined), ReviewDocument.class);
         if (total == 0) {
@@ -100,6 +117,13 @@ public class OrganizerReviewService {
     public PageResult<OrganizerReviewItem> listEventReviewsForOrganizer(
             String eventId, String userId, Integer rating, String replyStatus, String keyword,
             LocalDate dateFrom, LocalDate dateTo, String sortBy, String sortDirection, int page, int pageSize) {
+        return listEventReviewsForOrganizer(eventId, userId, rating, replyStatus, keyword,
+                dateFrom, dateTo, sortBy, sortDirection, page, pageSize, null);
+    }
+
+    public PageResult<OrganizerReviewItem> listEventReviewsForOrganizer(
+            String eventId, String userId, Integer rating, String replyStatus, String keyword,
+            LocalDate dateFrom, LocalDate dateTo, String sortBy, String sortDirection, int page, int pageSize, String focusId) {
         Event event = eventRepository.findById(eventId)
                 .orElseThrow(() -> new InteractionException(HttpStatus.NOT_FOUND, "EVENT_NOT_FOUND"));
         boolean allowed = organizerAccessService.canAccessEventInteraction(
@@ -111,6 +135,9 @@ public class OrganizerReviewService {
         int safeSize = InteractionHelper.clampPageSize(pageSize);
 
         List<Criteria> criteria = buildCriteria(Set.of(eventId), rating, replyStatus, keyword, dateFrom, dateTo);
+        if (focusId != null && !focusId.isBlank()) {
+            safePage = resolveFocusedPage(focusId.trim(), criteria, sortBy, sortDirection, safeSize);
+        }
         Criteria combined = new Criteria().andOperator(criteria.toArray(new Criteria[0]));
         long total = mongoTemplate.count(new Query(combined), ReviewDocument.class);
         if (total == 0) {
@@ -141,7 +168,7 @@ public class OrganizerReviewService {
         Instant now = Instant.now();
 
         Optional<ReviewReplyDocument> existingOpt = replyRepository.findByReviewId(reviewId);
-        ReviewReplyDocument reply;
+        ReviewReplyDocument draftReply;
         if (existingOpt.isPresent()) {
             ReviewReplyDocument existing = existingOpt.get();
             if (existing.getStatus() != ReplyStatus.DELETED) {
@@ -155,9 +182,9 @@ public class OrganizerReviewService {
             existing.setDeletedAt(null);
             existing.setUpdatedAt(now);
             existing.setVersion(existing.getVersion() + 1);
-            reply = replyRepository.save(existing);
+            draftReply = existing;
         } else {
-            reply = ReviewReplyDocument.builder()
+            draftReply = ReviewReplyDocument.builder()
                     .reviewId(reviewId)
                     .organizerId(authoritativeOrgId)
                     .authorId(userId)
@@ -168,18 +195,30 @@ public class OrganizerReviewService {
                     .createdAt(now)
                     .updatedAt(now)
                     .build();
-            try {
-                reply = replyRepository.save(reply);
-            } catch (DuplicateKeyException dup) {
-                throw new InteractionException(HttpStatus.CONFLICT, "REPLY_ALREADY_EXISTS", "Đánh giá này đã có phản hồi");
-            }
         }
 
-        review.setReplyCount(1);
-        reviewRepository.save(review);
+        ReviewReplyDocument reply;
+        try {
+            reply = interactionMongoTx.execute(() -> {
+                ReviewReplyDocument persisted;
+                try {
+                    persisted = replyRepository.save(draftReply);
+                } catch (DuplicateKeyException dup) {
+                    throw new InteractionException(HttpStatus.CONFLICT, "REPLY_ALREADY_EXISTS", "Đánh giá này đã có phản hồi");
+                }
+                review.setReplyCount(1);
+                reviewRepository.save(review);
+                notificationService.notifyReviewReplied(event, review, persisted, userId);
+                return persisted;
+            });
+        } catch (RuntimeException ex) {
+            if (InteractionMongoTx.isWriteConflict(ex)) {
+                throw new InteractionException(HttpStatus.CONFLICT, "REPLY_ALREADY_EXISTS", "Đánh giá này đã có phản hồi");
+            }
+            throw ex;
+        }
 
         cache.evictEventAndOrganizer(review.getEventId(), authoritativeOrgId);
-        notificationService.notifyReviewReplied(event, review, reply, userId);
 
         EventOrganizer org = authoritativeOrgId == null
                 ? null : helper.organizersById(List.of(authoritativeOrgId)).get(authoritativeOrgId);
@@ -287,6 +326,34 @@ public class OrganizerReviewService {
             criteria.add(dateCrit);
         }
         return criteria;
+    }
+
+    private int resolveFocusedPage(
+            String focusId, List<Criteria> baseCriteria, String sortBy, String sortDirection, int pageSize) {
+        ReviewDocument review = reviewRepository.findById(focusId).orElse(null);
+        if (review == null) {
+            ReviewReplyDocument reply = replyRepository.findById(focusId)
+                    .filter(r -> r.getStatus() == ReplyStatus.PUBLISHED)
+                    .orElse(null);
+            if (reply != null && reply.getReviewId() != null) {
+                review = reviewRepository.findById(reply.getReviewId()).orElse(null);
+            }
+        }
+        if (review == null || !InteractionHelper.existsWithId(mongoTemplate, baseCriteria, review.getId(), ReviewDocument.class)) {
+            throw new InteractionException(HttpStatus.NOT_FOUND, "INTERACTION_TARGET_NOT_FOUND");
+        }
+        boolean asc = "ASC".equalsIgnoreCase(sortDirection);
+        boolean byRating = "rating".equalsIgnoreCase(sortBy);
+        String field = byRating ? "rating" : "createdAt";
+        Object value = byRating ? review.getRating() : review.getCreatedAt();
+        Sort.Direction dir = asc ? Sort.Direction.ASC : Sort.Direction.DESC;
+        long rank = InteractionHelper.countBefore(
+                mongoTemplate,
+                baseCriteria,
+                List.of(new InteractionHelper.SortOrderValue(field, dir, value)),
+                review.getId(),
+                ReviewDocument.class);
+        return (int) (rank / pageSize);
     }
 
     private static Sort buildSort(String sortBy, String sortDirection) {

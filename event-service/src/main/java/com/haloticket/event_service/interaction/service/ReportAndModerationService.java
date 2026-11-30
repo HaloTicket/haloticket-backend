@@ -7,6 +7,7 @@ import com.haloticket.event_service.blog.repository.BlogPostRepository;
 import com.haloticket.event_service.blog.repository.BlogRevisionRepository;
 import com.haloticket.event_service.event.entity.Event;
 import com.haloticket.event_service.event.entity.EventOrganizer;
+import com.haloticket.event_service.interaction.config.InteractionMongoTx;
 import com.haloticket.event_service.interaction.document.*;
 import com.haloticket.event_service.interaction.dto.InteractionDtos.*;
 import com.haloticket.event_service.interaction.exception.InteractionException;
@@ -49,6 +50,7 @@ public class ReportAndModerationService {
     private final InteractionRateLimiter rateLimiter;
     private final InteractionPublicCache cache;
     private final InteractionNotificationService notificationService;
+    private final InteractionMongoTx interactionMongoTx;
     private final MongoTemplate mongoTemplate;
     private final BlogPostRepository blogPostRepository;
     private final BlogRevisionRepository blogRevisionRepository;
@@ -74,8 +76,9 @@ public class ReportAndModerationService {
                     "Bạn đã báo cáo nội dung này và đang chờ xử lý");
         }
 
+        TargetContext targetCtx = loadTargetContext(targetType, targetId);
         Instant now = Instant.now();
-        InteractionReportDocument report = InteractionReportDocument.builder()
+        InteractionReportDocument draft = InteractionReportDocument.builder()
                 .targetType(targetType)
                 .targetId(targetId)
                 .targetVersion(snapshot.version())
@@ -86,10 +89,13 @@ public class ReportAndModerationService {
                 .createdAt(now)
                 .updatedAt(now)
                 .build();
-        report = reportRepository.save(report);
-
-        syncPendingReportCount(targetType, targetId);
-        notificationService.notifyReportCreated(report);
+        InteractionReportDocument report = interactionMongoTx.execute(() -> {
+            InteractionReportDocument persisted = reportRepository.save(draft);
+            syncPendingReportCount(targetType, targetId);
+            notificationService.notifyReportCreated(
+                    persisted, targetCtx.event(), targetCtx.post(), targetCtx.review(), targetCtx.comment());
+            return persisted;
+        });
         return toReportItem(report, snapshot, Map.of(), 1L);
     }
 
@@ -401,7 +407,8 @@ public class ReportAndModerationService {
         eventAccessService.requirePlatformAdmin();
         String reason = InteractionHelper.requireContent(rawReason);
         ReportTargetType type = parseTargetType(rawType);
-        applyVisibilityChange(type, id, adminId, true, reason);
+        VisibilitySideEffects sideEffects = interactionMongoTx.execute(() -> applyVisibilityChange(type, id, adminId, true, reason));
+        applySideEffectsAfterCommit(sideEffects);
         return getAdminInteractionDetail(rawType, id);
     }
 
@@ -409,7 +416,8 @@ public class ReportAndModerationService {
         eventAccessService.requirePlatformAdmin();
         String reason = InteractionHelper.requireContent(rawReason);
         ReportTargetType type = parseTargetType(rawType);
-        applyVisibilityChange(type, id, adminId, false, reason);
+        VisibilitySideEffects sideEffects = interactionMongoTx.execute(() -> applyVisibilityChange(type, id, adminId, false, reason));
+        applySideEffectsAfterCommit(sideEffects);
         return getAdminInteractionDetail(rawType, id);
     }
 
@@ -440,37 +448,44 @@ public class ReportAndModerationService {
                 .build();
 
         boolean resolveAll = request.resolveAllForTarget() == null || Boolean.TRUE.equals(request.resolveAllForTarget());
-        List<InteractionReportDocument> toUpdate = resolveAll
+        List<InteractionReportDocument> initialToUpdate = resolveAll
                 ? reportRepository.findByTargetTypeAndTargetIdAndStatus(report.getTargetType(), report.getTargetId(), ReportStatus.PENDING)
                 : List.of(report);
-        if (toUpdate.isEmpty()) {
-            toUpdate = List.of(report);
-        }
+        final List<InteractionReportDocument> toUpdate = initialToUpdate.isEmpty() ? List.of(report) : initialToUpdate;
+        TargetContext targetCtx = loadTargetContext(report.getTargetType(), report.getTargetId());
 
-        for (InteractionReportDocument r : toUpdate) {
-            r.setStatus(targetReportStatus);
-            r.setResolution(resolution);
-            r.setUpdatedAt(now);
-            reportRepository.save(r);
-        }
+        VisibilitySideEffects sideEffects = interactionMongoTx.execute(() -> {
+            for (InteractionReportDocument r : toUpdate) {
+                r.setStatus(targetReportStatus);
+                r.setResolution(resolution);
+                r.setUpdatedAt(now);
+                reportRepository.save(r);
+            }
 
-        if (action == ReportResolutionAction.HIDE_CONTENT) {
-            applyVisibilityChange(report.getTargetType(), report.getTargetId(), adminId, true, note);
-        } else {
-            moderationLogRepository.save(ModerationLogDocument.builder()
-                    .targetType(report.getTargetType())
-                    .targetId(report.getTargetId())
-                    .actorId(adminId)
-                    .action(ModerationAction.REPORT_DISMISS)
-                    .previousStatus(ReportStatus.PENDING.name())
-                    .newStatus(ReportStatus.DISMISSED.name())
-                    .reason(note)
-                    .createdAt(now)
-                    .build());
-        }
+            VisibilitySideEffects fx = null;
+            if (action == ReportResolutionAction.HIDE_CONTENT) {
+                fx = applyVisibilityChange(report.getTargetType(), report.getTargetId(), adminId, true, note);
+            } else {
+                moderationLogRepository.save(ModerationLogDocument.builder()
+                        .targetType(report.getTargetType())
+                        .targetId(report.getTargetId())
+                        .actorId(adminId)
+                        .action(ModerationAction.REPORT_DISMISS)
+                        .previousStatus(ReportStatus.PENDING.name())
+                        .newStatus(ReportStatus.DISMISSED.name())
+                        .reason(note)
+                        .createdAt(now)
+                        .build());
+            }
 
-        syncPendingReportCount(report.getTargetType(), report.getTargetId());
-        notificationService.notifyReportResolved(toUpdate, action.name(), note);
+            syncPendingReportCount(report.getTargetType(), report.getTargetId());
+            notificationService.notifyReportResolved(
+                    toUpdate, action.name(), note, adminId,
+                    targetCtx.event(), targetCtx.post(), targetCtx.review(), targetCtx.comment());
+            return fx;
+        });
+
+        applySideEffectsAfterCommit(sideEffects);
         InteractionReportDocument refreshed = reportRepository.findById(reportId).orElse(report);
         TargetSnapshot snapshot = loadTargetSnapshot(refreshed.getTargetType(), refreshed.getTargetId());
         return toReportItem(refreshed, snapshot, helper.usersById(List.of(refreshed.getReporterId())), 0L);
@@ -487,7 +502,53 @@ public class ReportAndModerationService {
                 .toList();
     }
 
-    private void applyVisibilityChange(ReportTargetType type, String id, String adminId, boolean hide, String reason) {
+    private record VisibilitySideEffects(boolean recomputeSummary, String eventId, String organizerId) {}
+
+    private record TargetContext(Event event, BlogPost post, BlogRevision revision,
+                                 ReviewDocument review, CommentDocument comment) {}
+
+    private void applySideEffectsAfterCommit(VisibilitySideEffects sideEffects) {
+        if (sideEffects == null) return;
+        if (sideEffects.recomputeSummary()) {
+            ratingSummaryService.recomputeForReview(sideEffects.eventId(), sideEffects.organizerId());
+        }
+        if (sideEffects.eventId() != null || sideEffects.organizerId() != null) {
+            cache.evictEventAndOrganizer(sideEffects.eventId(), sideEffects.organizerId());
+        }
+    }
+
+    private TargetContext loadTargetContext(ReportTargetType type, String id) {
+        if (type == ReportTargetType.REVIEW) {
+            ReviewDocument review = reviewRepository.findById(id).orElse(null);
+            Event ev = review != null && review.getEventId() != null
+                    ? helper.eventsById(List.of(review.getEventId())).get(review.getEventId()) : null;
+            return new TargetContext(ev, null, null, review, null);
+        }
+        if (type == ReportTargetType.REVIEW_REPLY) {
+            ReviewReplyDocument reply = replyRepository.findById(id).orElse(null);
+            ReviewDocument review = reply != null && reply.getReviewId() != null
+                    ? reviewRepository.findById(reply.getReviewId()).orElse(null) : null;
+            Event ev = review != null && review.getEventId() != null
+                    ? helper.eventsById(List.of(review.getEventId())).get(review.getEventId()) : null;
+            return new TargetContext(ev, null, null, review, null);
+        }
+        CommentDocument comment = commentRepository.findById(id).orElse(null);
+        if (comment == null) {
+            return new TargetContext(null, null, null, null, null);
+        }
+        if (comment.getTargetType() == CommentTargetType.EVENT) {
+            Event ev = comment.getTargetId() != null
+                    ? helper.eventsById(List.of(comment.getTargetId())).get(comment.getTargetId()) : null;
+            return new TargetContext(ev, null, null, null, comment);
+        }
+        BlogPost post = comment.getTargetId() != null ? blogPostRepository.findById(comment.getTargetId()).orElse(null) : null;
+        BlogRevision rev = post != null && displayRevision(post) != null
+                ? blogRevisionRepository.findById(displayRevision(post)).orElse(null) : null;
+        return new TargetContext(null, post, rev, null, comment);
+    }
+
+    private VisibilitySideEffects applyVisibilityChange(
+            ReportTargetType type, String id, String adminId, boolean hide, String reason) {
         Instant now = Instant.now();
         if (type == ReportTargetType.REVIEW) {
             ReviewStatus next = hide ? ReviewStatus.HIDDEN : ReviewStatus.PUBLISHED;
@@ -505,21 +566,21 @@ public class ReportAndModerationService {
                 }
                 throw new InteractionException(HttpStatus.NOT_FOUND, "REVIEW_NOT_FOUND");
             }
-            ratingSummaryService.recomputeForReview(previous.getEventId(), previous.getOrganizerId());
-            cache.evictEventAndOrganizer(previous.getEventId(), previous.getOrganizerId());
-            if (hide) {
-                Event ev = helper.eventsById(List.of(previous.getEventId())).get(previous.getEventId());
-                notificationService.notifyReviewHidden(ev, previous, reason);
-            }
-            writeModerationLog(type, id, adminId, hide ? ModerationAction.HIDE : ModerationAction.RESTORE,
+            ModerationLogDocument savedLog = writeModerationLog(
+                    type, id, adminId, hide ? ModerationAction.HIDE : ModerationAction.RESTORE,
                     previous.getStatus().name(), next.name(), reason, now);
-            return;
+            if (previous.getStatus() != next) {
+                Event ev = helper.eventsById(List.of(previous.getEventId())).get(previous.getEventId());
+                notificationService.notifyReviewVisibilityChanged(
+                        ev, previous, hide, savedLog.getId(), reason, adminId);
+            }
+            return new VisibilitySideEffects(true, previous.getEventId(), previous.getOrganizerId());
         }
 
         if (type == ReportTargetType.REVIEW_REPLY) {
             ReplyStatus next = hide ? ReplyStatus.HIDDEN : ReplyStatus.PUBLISHED;
             ReviewReplyDocument previous = mongoTemplate.findAndModify(
-                    Query.query(Criteria.where("_id").is(id)),
+                    Query.query(Criteria.where("_id").is(id).and("status").ne(ReplyStatus.DELETED)),
                     new Update()
                             .set("status", next)
                             .set("hiddenReason", hide ? reason : null)
@@ -527,13 +588,29 @@ public class ReportAndModerationService {
                     FindAndModifyOptions.options().returnNew(false),
                     ReviewReplyDocument.class);
             if (previous == null) {
+                if (replyRepository.existsById(id)) {
+                    throw new InteractionException(HttpStatus.CONFLICT, "REPLY_DELETED");
+                }
                 throw new InteractionException(HttpStatus.NOT_FOUND, "REPLY_NOT_FOUND");
             }
-            reviewRepository.findById(previous.getReviewId())
-                    .ifPresent(r -> cache.evictEventAndOrganizer(r.getEventId(), r.getOrganizerId()));
-            writeModerationLog(type, id, adminId, hide ? ModerationAction.HIDE : ModerationAction.RESTORE,
+            ReviewDocument review = reviewRepository.findById(previous.getReviewId()).orElse(null);
+            if (review != null) {
+                mongoTemplate.updateFirst(
+                        Query.query(Criteria.where("_id").is(review.getId())),
+                        Update.update("replyCount", hide ? 0L : 1L),
+                        ReviewDocument.class);
+            }
+            ModerationLogDocument savedLog = writeModerationLog(
+                    type, id, adminId, hide ? ModerationAction.HIDE : ModerationAction.RESTORE,
                     previous.getStatus().name(), next.name(), reason, now);
-            return;
+            if (previous.getStatus() != next && review != null) {
+                Event ev = helper.eventsById(List.of(review.getEventId())).get(review.getEventId());
+                notificationService.notifyReviewReplyVisibilityChanged(
+                        ev, review, previous, hide, savedLog.getId(), reason, adminId);
+            }
+            return review != null
+                    ? new VisibilitySideEffects(false, review.getEventId(), review.getOrganizerId())
+                    : new VisibilitySideEffects(false, null, null);
         }
 
         CommentStatus next = hide ? CommentStatus.HIDDEN : CommentStatus.PUBLISHED;
@@ -551,14 +628,32 @@ public class ReportAndModerationService {
             }
             throw new InteractionException(HttpStatus.NOT_FOUND, "COMMENT_NOT_FOUND");
         }
-        writeModerationLog(type, id, adminId, hide ? ModerationAction.HIDE : ModerationAction.RESTORE,
+        ModerationLogDocument savedLog = writeModerationLog(
+                type, id, adminId, hide ? ModerationAction.HIDE : ModerationAction.RESTORE,
                 previous.getStatus().name(), next.name(), reason, now);
+        if (previous.getStatus() != next) {
+            if (previous.getParentId() != null && !previous.getParentId().isBlank()) {
+                commentRepository.findById(previous.getParentId()).ifPresent(parent -> {
+                    parent.setReplyCount(Math.max(0L, parent.getReplyCount() + (hide ? -1L : 1L)));
+                    commentRepository.save(parent);
+                });
+            }
+            Event ev = previous.getTargetType() == CommentTargetType.EVENT
+                    ? helper.eventsById(List.of(previous.getTargetId())).get(previous.getTargetId()) : null;
+            BlogPost post = previous.getTargetType() == CommentTargetType.BLOG_POST
+                    ? blogPostRepository.findById(previous.getTargetId()).orElse(null) : null;
+            BlogRevision rev = post != null && displayRevision(post) != null
+                    ? blogRevisionRepository.findById(displayRevision(post)).orElse(null) : null;
+            notificationService.notifyCommentVisibilityChanged(
+                    previous, ev, post, rev, hide, savedLog.getId(), reason, adminId);
+        }
+        return new VisibilitySideEffects(false, null, null);
     }
 
-    private void writeModerationLog(
+    private ModerationLogDocument writeModerationLog(
             ReportTargetType type, String id, String actorId, ModerationAction action,
             String prevStatus, String newStatus, String reason, Instant now) {
-        moderationLogRepository.save(ModerationLogDocument.builder()
+        return moderationLogRepository.save(ModerationLogDocument.builder()
                 .targetType(type)
                 .targetId(id)
                 .actorId(actorId)

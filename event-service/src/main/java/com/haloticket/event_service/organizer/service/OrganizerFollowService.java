@@ -12,7 +12,10 @@ import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -42,10 +45,16 @@ public class OrganizerFollowService {
     }
 
     List<String> recipients(EventOrganizer organizer, Instant before, String excludedUserId) {
+        return recipients(organizer, before, excludedUserId == null ? Set.of() : Set.of(excludedUserId));
+    }
+
+    List<String> recipients(EventOrganizer organizer, Instant before, Collection<String> excludedUserIds) {
         if (organizer.getStatus() == EventOrganizerStatus.REVOKED) return List.of();
+        Set<String> excluded = excludedUserIds == null ? Set.of()
+                : excludedUserIds.stream().filter(id -> id != null && !id.isBlank()).collect(Collectors.toSet());
         Query subscribed = Query.query(Criteria.where("organizerId").is(organizer.getId()).and("followedAt").lte(before));
         return mongo.find(subscribed, OrganizerFollow.class).stream().map(OrganizerFollow::userId)
-                .filter(user -> !user.equals(excludedUserId)).toList();
+                .filter(user -> user != null && !user.isBlank() && !excluded.contains(user)).toList();
     }
 
     private static Query followQuery(String organizerId, String userId) {
