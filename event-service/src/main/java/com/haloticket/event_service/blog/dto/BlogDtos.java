@@ -27,7 +27,7 @@ public final class BlogDtos {
 
     /** Thông tin tác giả: type là ADMIN (bài chính thức HaloTicket) hoặc ORGANIZER. */
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    public record Author(String name, String avatarUrl, String type) {}
+    public record Author(String name, String avatarUrl, String type, String organizerProfileId) {}
 
     /** Dạng thẻ tóm tắt dùng cho danh sách công khai. */
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -92,7 +92,7 @@ public final class BlogDtos {
     /** Toàn bộ thông tin Admin cần để duyệt một phiên bản đang chờ, kèm bản đồ URL media ngắn hạn để xem trước. */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record ModerationDetail(ManagePost post, Revision revision, Revision publishedRevision, List<AuditEntry> history,
-                                   Map<String, String> media) {}
+                                   Map<String, String> media, String submittedByName) {}
 
     /** Cấu trúc trang theo chuẩn Spring Data ({content,totalElements,totalPages,size,number,...}). */
     public record SpringPage<T>(List<T> content, long totalElements, int totalPages, int size, int number,

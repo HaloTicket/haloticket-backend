@@ -9,11 +9,12 @@ import com.haloticket.event_service.event.dto.OrganizerDto;
 import com.haloticket.event_service.event.dto.TicketsSyncDto;
 import com.haloticket.event_service.event.entity.Event;
 import com.haloticket.event_service.event.entity.EventOrganizer;
+import com.haloticket.event_service.event.repository.EventOrganizerRepository;
 import com.haloticket.event_service.event.repository.EventRepository;
 import com.haloticket.event_service.member.dto.EventMemberResponse;
 import com.haloticket.event_service.member.repository.StaffAssignmentRepository;
 import com.haloticket.event_service.shared.client.TicketServiceClient;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -23,29 +24,66 @@ import java.util.stream.Collectors;
 
 /** Chuyển đổi entity sự kiện và danh mục sang DTO trả về, ghép dữ liệu vé từ ticket-service và đội ngũ sự kiện. */
 @Component
-@RequiredArgsConstructor
-class EventResponseMapper {
+public class EventResponseMapper {
 
     private final EventRepository eventRepository;
     private final StaffAssignmentRepository staffAssignmentRepository;
     private final TicketServiceClient ticketServiceClient;
     private final ObjectMapper objectMapper;
+    private final EventOrganizerRepository eventOrganizerRepository;
+
+    EventResponseMapper(
+            EventRepository eventRepository,
+            StaffAssignmentRepository staffAssignmentRepository,
+            TicketServiceClient ticketServiceClient,
+            ObjectMapper objectMapper) {
+        this(eventRepository, staffAssignmentRepository, ticketServiceClient, objectMapper, null);
+    }
+
+    @Autowired
+    public EventResponseMapper(
+            EventRepository eventRepository,
+            StaffAssignmentRepository staffAssignmentRepository,
+            TicketServiceClient ticketServiceClient,
+            ObjectMapper objectMapper,
+            EventOrganizerRepository eventOrganizerRepository) {
+        this.eventRepository = eventRepository;
+        this.staffAssignmentRepository = staffAssignmentRepository;
+        this.ticketServiceClient = ticketServiceClient;
+        this.objectMapper = objectMapper;
+        this.eventOrganizerRepository = eventOrganizerRepository;
+    }
 
     /** Dựng response đầy đủ của sự kiện: nhà tổ chức, suất diễn, câu hỏi tùy chỉnh, danh sách vé (ưu tiên ticket-service, dự phòng bản chụp cục bộ, bỏ vé ẩn), giá thấp nhất và trạng thái đồng bộ vé. Nếu giá thấp nhất tính được khác giá đang lưu thì cập nhật lại vào sự kiện. */
-    EventResponse toEventResponse(Event event) {
+    public EventResponse toEventResponse(Event event) {
+        return toEventResponse(event, true);
+    }
+
+    public EventResponse toEventSummary(Event event) {
+        EventResponse response = toEventResponse(event, false);
+        response.setOrganizerContact(null);
+        response.setOrganizerApplicantId(null);
+        return response;
+    }
+
+    private EventResponse toEventResponse(Event event, boolean includeMembers) {
         if (event == null)
             return null;
 
+        EventOrganizer org = resolveOrganizer(event);
         OrganizerDto organizerDto = null;
-        if (event.getOrganizers() != null && !event.getOrganizers().isEmpty()) {
-            EventOrganizer org = event.getOrganizers().get(0);
+        if (org != null) {
             organizerDto = OrganizerDto.builder()
                     .id(org.getId())
                     .userId(org.getUserId())
+                    .slug(org.getSlug())
                     .name(org.getName() != null ? org.getName() : "Halo Entertainment")
                     .avatar(org.getAvatarUrl() != null ? org.getAvatarUrl()
                             : "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=200&q=80")
+                    .coverImage(org.getCoverImage())
                     .description(org.getDescription())
+                    .verificationStatus(org.getVerificationStatus() != null ? org.getVerificationStatus().name() : null)
+                    .joinedYear(org.getCreatedAt() != null ? org.getCreatedAt().getYear() : null)
                     .build();
         }
 
@@ -176,6 +214,14 @@ class EventResponseMapper {
                 .showtimes(showtimesDto)
                 .tickets(ticketsObj)
                 .customQuestions(customQuestionsObj)
+                .primaryOrganizerId(org != null ? org.getId() : event.getPrimaryOrganizerId())
+                .registerNewOrganizer(event.getRegisterNewOrganizer())
+                .organizerName(event.getDraftOrganizerName())
+                .organizerInfo(event.getDraftOrganizerInfo())
+                .organizerLogo(event.getDraftOrganizerLogo())
+                .organizerContact(event.getDraftOrganizerContact())
+                .organizerApplicantId(event.getEventApprovalStatus() == com.haloticket.event_service.event.model.EventApprovalStatus.APPROVED
+                        || event.getEventApprovalStatus() == com.haloticket.event_service.event.model.EventApprovalStatus.UPDATE_PENDING ? null : event.getCreatedBy())
                 .organizer(organizerDto)
                 .ticketsSync(ticketsUnavailable[0]
                         // không đọc được ticket-service: danh sách vé ở trên (nếu có) chỉ là bản chụp cục bộ, không phải dữ liệu đã lưu thật
@@ -184,7 +230,7 @@ class EventResponseMapper {
                         : TicketsSyncDto.builder()
                                 .status(event.getTicketsSyncStatus() != null ? event.getTicketsSyncStatus().name() : null)
                                 .error(event.getTicketsSyncError()).syncedAt(event.getTicketsSyncedAt()).build())
-                .staffAssignments(staffAssignmentRepository.findByEventId(event.getId()).stream()
+                .staffAssignments(!includeMembers ? List.of() : staffAssignmentRepository.findByEventId(event.getId()).stream()
                         .map(a -> EventMemberResponse.builder()
                                 .id(a.getId())
                                 .name(a.getName())
@@ -194,6 +240,40 @@ class EventResponseMapper {
                                 .build())
                         .collect(Collectors.toList()))
                 .build();
+    }
+
+    EventResponse toApprovalResponse(Event event) {
+        EventResponse response = toEventResponseWithPayoutDraft(event);
+        if (event.getModerationHistory() != null) {
+            try {
+                response.setModerationHistory(objectMapper.readValue(event.getModerationHistory(),
+                        new com.fasterxml.jackson.core.type.TypeReference<List<EventResponse.ModerationDecision>>() {}));
+            } catch (com.fasterxml.jackson.core.JsonProcessingException ignored) {
+                // The review form remains available for an event with malformed historic evidence.
+            }
+        }
+        return response;
+    }
+
+    EventResponse toEventResponseWithPayoutDraft(Event event) {
+        EventResponse response = toEventResponse(event);
+        response.setClientDraftKey(event.getClientDraftKey());
+        response.setDraftPayoutSynced(event.getDraftPayoutSynced());
+        if (event.getDraftPayoutData() == null) return response;
+        try {
+            var data = objectMapper.readTree(event.getDraftPayoutData());
+            response.setAccountHolder(data.path("accountHolder").asText(null));
+            response.setAccountNumber(data.path("accountNumber").asText(null));
+            response.setBankName(data.path("bankName").asText(null));
+            response.setBankBranch(data.path("bankBranch").asText(null));
+            response.setBusinessType(data.path("businessType").asText(null));
+            response.setTaxName(data.path("taxName").asText(null));
+            response.setTaxCode(data.path("taxCode").asText(null));
+            response.setTaxAddress(data.path("taxAddress").asText(null));
+        } catch (com.fasterxml.jackson.core.JsonProcessingException ignored) {
+            // The rest of the event remains available for editing.
+        }
+        return response;
     }
 
     /** Chuyển danh mục sang response; trạng thái trống được coi là {@code ACTIVE}. */
@@ -218,6 +298,29 @@ class EventResponseMapper {
      * @param unavailable mảng một phần tử, được đặt true khi không gọi được ticket-service
      * @return danh sách vé hoặc null
      */
+    private EventOrganizer resolveOrganizer(Event event) {
+        String primaryId = event.getPrimaryOrganizerId();
+        if (primaryId != null && !primaryId.isBlank()) {
+            if (event.getOrganizers() != null) {
+                for (EventOrganizer eo : event.getOrganizers()) {
+                    if (eo != null && primaryId.equals(eo.getId())) {
+                        return eo;
+                    }
+                }
+            }
+            if (eventOrganizerRepository != null) {
+                EventOrganizer found = eventOrganizerRepository.findById(primaryId).orElse(null);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        if (event.getOrganizers() != null && !event.getOrganizers().isEmpty()) {
+            return event.getOrganizers().get(0);
+        }
+        return null;
+    }
+
     private Object fetchTicketsFromTicketService(String eventId, boolean[] unavailable) {
         if (eventId == null)
             return null;

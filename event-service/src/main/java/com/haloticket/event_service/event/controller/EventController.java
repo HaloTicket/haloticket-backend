@@ -282,7 +282,8 @@ public class EventController {
             @RequestBody(required = false) Map<String, String> body) {
         String reason = body != null ? body.get("reason") : "Không đạt tiêu chuẩn kiểm duyệt";
         String notes = body != null ? body.get("notes") : "";
-        return ResponseEntity.ok(eventService.rejectEvent(id, reason, notes));
+        return ResponseEntity.ok(eventService.rejectEvent(id, reason, notes,
+                body != null && "CHANGES_REQUESTED".equals(body.get("decision"))));
     }
 
     /**
@@ -313,31 +314,55 @@ public class EventController {
      * @param authorization header Authorization nếu người gọi đã đăng nhập
      * @return sự kiện, hoặc 404 nếu không tồn tại hoặc không được phép xem
      */
+    @DeleteMapping("/{id}/draft")
+    public ResponseEntity<Void> deleteDraft(@PathVariable String id, @RequestHeader("Authorization") String authorization) {
+        eventService.deleteDraft(id, authorization);
+        return ResponseEntity.noContent().build();
+    }
+
     @GetMapping("/{id}")
     public ResponseEntity<EventResponse> getEventById(@PathVariable String id,
                                                       @RequestHeader(value = "Authorization", required = false) String authorization) {
         EventResponse response = eventService.getEventById(id);
-        if (response == null || (!isPublished(response) && !canViewUnpublished(id, authorization))) {
+        if (response == null) return ResponseEntity.notFound().build();
+        EventAccess access = readAccess(id, authorization);
+        if (!isPublished(response) && (access == null || (!access.platformAdmin() && access.role() == null && !access.has(Permission.EVENT_EDIT)))) {
             return ResponseEntity.notFound().build();
+        }
+        if (access == null || !access.has(Permission.MEMBERS_VIEW)) response.setStaffAssignments(List.of());
+        boolean canViewPayout = access != null && (access.platformAdmin() || (access.userId() != null
+                && access.userId().equals(response.getOrganizerApplicantId())));
+        if (!canViewPayout) {
+            response.setAccountHolder(null);
+            response.setAccountNumber(null);
+            response.setBankName(null);
+            response.setBankBranch(null);
+            response.setBusinessType(null);
+            response.setTaxName(null);
+            response.setTaxCode(null);
+            response.setTaxAddress(null);
+            response.setOrganizerContact(null);
+            response.setOrganizerApplicantId(null);
+            response.setClientDraftKey(null);
+            response.setDraftPayoutSynced(null);
         }
         return ResponseEntity.ok(response);
     }
 
     /** Sự kiện đã qua kiểm duyệt (đã duyệt, đang bán, đã kết thúc hoặc bị hủy) thì ai cũng xem được; nháp, chờ duyệt và bị từ chối thì không. */
     private static boolean isPublished(EventResponse event) {
-        if (event.getEventStatus() == EventStatus.DRAFT || event.getEventStatus() == EventStatus.PENDING) return false;
-        String approval = event.getEventApprovalStatus();
-        return !("DRAFT".equals(approval) || "PENDING".equals(approval) || "REJECTED".equals(approval));
+        EventStatus status = event.getEventStatus();
+        return status == EventStatus.APPROVED || status == EventStatus.LIVE
+                || status == EventStatus.COMPLETED || status == EventStatus.CANCELLED;
     }
 
     /** Người gọi có vai trò đang hoạt động trong sự kiện (chủ, quản trị, quản lý, nhân sự) hoặc là admin nền tảng; chưa đăng nhập thì không. */
-    private boolean canViewUnpublished(String eventId, String authorization) {
-        if (authorization == null || authorization.isBlank()) return false;
+    private EventAccess readAccess(String eventId, String authorization) {
+        if (authorization == null || authorization.isBlank()) return null;
         try {
-            EventAccess access = eventAccessService.forCaller(eventId, authorization);
-            return access.platformAdmin() || access.role() != null;
+            return eventAccessService.forCaller(eventId, authorization);
         } catch (ResponseStatusException denied) {
-            return false;
+            return null;
         }
     }
 }

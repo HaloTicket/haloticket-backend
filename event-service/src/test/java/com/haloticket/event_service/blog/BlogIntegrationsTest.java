@@ -18,6 +18,11 @@ import com.haloticket.event_service.shared.config.DatabaseSchemaInitializer;
 import com.haloticket.event_service.shared.config.JwtRoleConverter;
 import com.haloticket.event_service.shared.client.OrganizerEligibilityResponse;
 import jakarta.servlet.http.Cookie;
+import com.haloticket.event_service.organizer.entity.OrganizerMember;
+import com.haloticket.event_service.organizer.model.OrganizerMemberRole;
+import com.haloticket.event_service.organizer.repository.OrganizerMemberRepository;
+import com.haloticket.event_service.event.entity.EventOrganizer;
+import com.haloticket.event_service.event.repository.EventOrganizerRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -112,6 +117,10 @@ class BlogIntegrationsTest {
     byte[] validPng;
 
     @SuppressWarnings("unchecked")
+    @Autowired EventOrganizerRepository organizers;
+
+    @Autowired OrganizerMemberRepository organizationMembers;
+
     @BeforeEach
     void setUp() throws Exception {
         outbox.deleteAll();
@@ -123,6 +132,12 @@ class BlogIntegrationsTest {
         media.deleteAll();
         tags.deleteAll();
         categories.deleteAll();
+        organizationMembers.deleteAll();
+        organizers.deleteAll();
+        EventOrganizer organizer = organizers.save(EventOrganizer.builder().name("Approved organizer")
+                .userId("u-org-a").build());
+        organizationMembers.save(OrganizerMember.builder().organizerId(organizer.getId())
+                .userId("u-org-a").role(OrganizerMemberRole.OWNER).build());
         callerIds.clear();
         redisStore.clear();
         redisDown.set(false);

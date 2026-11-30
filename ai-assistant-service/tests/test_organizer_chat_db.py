@@ -26,15 +26,17 @@ def databases(monkeypatch):
     monkeypatch.setattr(organizer_data, "_database", engines.__getitem__)
     with engines["EVENT"].begin() as conn:
         conn.execute(text("""
-            CREATE TEMP TABLE staff_assignments (event_id text, user_id text, status text, role text);
-            CREATE TEMP TABLE events (id text PRIMARY KEY, title text, event_status text, start_time timestamp, end_time timestamp);
+            CREATE TEMP TABLE staff_assignments (event_id text, user_id text, status text, role text, organizer_scope_id text);
+            CREATE TEMP TABLE events (id text PRIMARY KEY, title text, event_status text, start_time timestamp, end_time timestamp, primary_organizer_id text, draft_deleted_at timestamp, register_new_organizer boolean);
+            CREATE TEMP TABLE organizer_members (organizer_id text, user_id text, membership_status text, role text);
+            CREATE TEMP TABLE event_organizers (id text, status text);
             CREATE TEMP TABLE event_showtimes (id text PRIMARY KEY, event_id text, name text, start_time timestamp,
                 end_time timestamp, sale_start_time timestamp, sale_end_time timestamp);
-            INSERT INTO events VALUES
+            INSERT INTO events (id,title,event_status,start_time,end_time) VALUES
                 ('A','For Alice','LIVE','2026-11-26','2026-11-26 21:00'),
                 ('B','For Both','LIVE','2026-11-27','2026-11-27 21:00'),
                 ('C','Private third party','LIVE','2026-11-28','2026-11-28 21:00');
-            INSERT INTO staff_assignments VALUES
+            INSERT INTO staff_assignments (event_id,user_id,status,role) VALUES
                 ('A','alice','ACTIVE','OWNER'), ('B','alice','ACTIVE','MANAGER'),
                 ('C','alice','REVOKED','OWNER'), ('A','bob','ACTIVE','ADMIN'), ('A','scanner','ACTIVE','CHECKIN_STAFF');
             INSERT INTO event_showtimes VALUES
@@ -42,8 +44,8 @@ def databases(monkeypatch):
                 ('S2','A','Morning','2026-11-26 09:00','2026-11-26 11:00',NULL,NULL),
                 ('S3','B','Afternoon','2026-11-27 14:00','2026-11-27 16:00',NULL,NULL),
                 ('S4','C','Private','2026-11-28 19:00','2026-11-28 21:00',NULL,NULL);
-            INSERT INTO events SELECT 'PAGE-' || i, 'Other event', 'DRAFT', NULL, NULL FROM generate_series(1, 105) i;
-            INSERT INTO staff_assignments
+            INSERT INTO events (id,title,event_status,start_time,end_time) SELECT 'PAGE-' || i, 'Other event', 'DRAFT', NULL, NULL FROM generate_series(1, 105) i;
+            INSERT INTO staff_assignments (event_id,user_id,status,role)
                  SELECT 'PAGE-' || i, 'paged', 'ACTIVE', 'MANAGER' FROM generate_series(1, 105) i;
         """))
     with engines["BOOKING"].begin() as conn:
@@ -91,6 +93,14 @@ def test_scope_revalidates_over_the_same_pool_and_reads_the_last_page(databases)
         conn.execute(text("UPDATE staff_assignments SET status='REVOKED' WHERE user_id='alice' AND event_id='A'"))
     assert scope.chat_events(alice, "A") == []
     assert [e["event_id"] for e in scope.chat_events(alice, None)] == ["B"]
+    with databases["EVENT"].begin() as conn:
+        conn.execute(text("UPDATE events SET primary_organizer_id='org-a' WHERE id='A'"))
+        conn.execute(text("INSERT INTO event_organizers VALUES ('org-a','ACTIVE')"))
+        conn.execute(text("INSERT INTO organizer_members VALUES ('org-a','alice','ACTIVE','OWNER')"))
+    assert scope.events_for_user("alice") == ["A"]
+    with databases["EVENT"].begin() as conn:
+        conn.execute(text("UPDATE organizer_members SET membership_status='REVOKED' WHERE user_id='alice'"))
+    assert scope.events_for_user("alice") == []
 
 
 def test_ticket_and_booking_aggregates_distinguish_zero_missing_and_restricted_finance(databases, monkeypatch):

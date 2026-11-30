@@ -15,8 +15,7 @@ import com.haloticket.event_service.blog.repository.*;
 import com.haloticket.event_service.blog.service.BlogAssembler.Loaded;
 import com.haloticket.event_service.blog.service.BlogContentValidator.Analysis;
 import com.haloticket.event_service.event.entity.Event;
-import com.haloticket.event_service.event.entity.EventOrganizer;
-import com.haloticket.event_service.event.repository.EventOrganizerRepository;
+import com.haloticket.event_service.organizer.authz.OrganizerAccessService;
 import com.haloticket.event_service.event.repository.EventRepository;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
@@ -58,7 +57,6 @@ public class BlogPostService {
     private final BlogAuthorization authorization;
     private final BlogAssembler assembler;
     private final ApplicationEventPublisher publisher;
-    private final EventOrganizerRepository eventOrganizers;
     private final EventRepository eventRepository;
 
     @PersistenceContext
@@ -75,13 +73,14 @@ public class BlogPostService {
     public ManagePost create(BlogActor actor, boolean adminApi, DraftRequest request) {
         Draft draft = merge(null, request);
         String organizerId = null;
+        String organizerProfileId = null;
         if (adminApi) {
             requireEventsExist(draft.eventIds());
         } else {
-            organizerId = authorization.requireCreate(actor, draft.eventIds());
+            for (String eventId : draft.eventIds()) authorization.requireManage(actor, eventId);
+            organizerProfileId = resolveOrganizerProfileId(actor, draft.eventIds(), request.organizerProfileId(), null);
+            organizerId = authorization.requireCreate(actor, draft.eventIds(), organizerProfileId);
         }
-        String organizerProfileId = adminApi ? null
-                : resolveOrganizerProfileId(actor, organizerId, draft.eventIds(), request.organizerProfileId(), null);
         media.requireUsable(mediaIds(draft), uploaders(actor, organizerId));
         BlogPost post = new BlogPost();
         post.setSlug(uniqueSlug(draft.title()));
@@ -117,7 +116,7 @@ public class BlogPostService {
         } else {
             authorization.requireEdit(post, actor, draft.eventIds());
             String nextProfileId = resolveOrganizerProfileId(
-                    actor, post.getOrganizerId(), draft.eventIds(), request.organizerProfileId(), post.getOrganizerProfileId());
+                    actor, draft.eventIds(), request.organizerProfileId(), post.getOrganizerProfileId());
             if (!Objects.equals(nextProfileId, post.getOrganizerProfileId())) {
                 post.setOrganizerProfileId(nextProfileId);
             }
@@ -239,8 +238,10 @@ public class BlogPostService {
             media.requireUsable(allMedia(latest, analysis), null);
             post.setStatus(PostStatus.PUBLISHED);
             posts.save(post);
-            log(post, latest.getId(), Action.RESTORE, PostStatus.UNPUBLISHED.name(), PostStatus.PUBLISHED.name(), actor, null);
-            emit(BlogDomainEvent.Type.PUBLISHED, post, latest.getId(), actor, null);
+            String reason = request.reason() == null ? null : request.reason().trim();
+            if (reason != null && reason.isEmpty()) reason = null;
+            log(post, latest.getId(), Action.RESTORE, PostStatus.UNPUBLISHED.name(), PostStatus.PUBLISHED.name(), actor, reason);
+            emit(BlogDomainEvent.Type.RESTORED, post, latest.getId(), actor, reason);
         } else {
             throw conflict("BLOG_INVALID_STATE", "nothing to publish: latest revision is " + latest.getStatus());
         }
@@ -532,44 +533,21 @@ public class BlogPostService {
         if (existing.size() != eventIds.size()) throw new BlogException(HttpStatus.UNPROCESSABLE_ENTITY, "BLOG_EVENT_NOT_FOUND");
     }
 
-    private String resolveOrganizerProfileId(BlogActor actor, String ownerUserId, List<String> eventIds,
+    private String resolveOrganizerProfileId(BlogActor actor, List<String> eventIds,
                                              String requestedProfileId, String currentProfileId) {
-        if (requestedProfileId != null) {
-            String trimmed = requestedProfileId.trim();
-            if (trimmed.isEmpty()) return null;
-            EventOrganizer org = eventOrganizers.findById(trimmed)
-                    .orElseThrow(() -> new BlogException(HttpStatus.UNPROCESSABLE_ENTITY, "BLOG_FIELD_INVALID", "invalid organizerProfileId"));
-            boolean allowed = Objects.equals(ownerUserId, org.getUserId()) || Objects.equals(actor.userId(), org.getUserId());
-            if (!allowed) {
-                Set<String> checkEvents = new LinkedHashSet<>(eventIds);
-                checkEvents.addAll(authorization.manageableEventIds(actor));
-                if (!checkEvents.isEmpty()) {
-                    allowed = eventRepository.findByIdInWithOrganizers(checkEvents).stream()
-                            .filter(e -> e.getOrganizers() != null)
-                            .flatMap(e -> e.getOrganizers().stream())
-                            .anyMatch(eo -> trimmed.equals(eo.getId()));
-                }
-            }
-            if (!allowed) {
-                throw new BlogException(HttpStatus.UNPROCESSABLE_ENTITY, "BLOG_FIELD_INVALID", "invalid organizerProfileId");
-            }
-            return trimmed;
+        Set<String> manageable = authorization.manageableOrganizerIds(actor);
+        Set<String> linked = eventIds.isEmpty() ? Set.of() : eventRepository.findByIdInWithOrganizers(eventIds).stream()
+                .map(OrganizerAccessService::resolvePrimaryOrganizerId).filter(Objects::nonNull)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+        if (requestedProfileId != null && !requestedProfileId.isBlank()) {
+            String selected = requestedProfileId.trim();
+            if ((manageable.contains(selected) && (linked.isEmpty() || linked.contains(selected)))
+                    || (linked.size() == 1 && linked.contains(selected))) return selected;
+            throw new BlogException(HttpStatus.UNPROCESSABLE_ENTITY, "BLOG_FIELD_INVALID", "invalid organizerProfileId");
         }
         if (currentProfileId != null) return currentProfileId;
-        if (!eventIds.isEmpty()) {
-            Map<String, Event> byId = eventRepository.findByIdInWithOrganizers(eventIds).stream()
-                    .collect(Collectors.toMap(Event::getId, e -> e));
-            for (String eid : eventIds) {
-                Event ev = byId.get(eid);
-                if (ev == null || ev.getOrganizers() == null || ev.getOrganizers().isEmpty()) continue;
-                Optional<EventOrganizer> named = ev.getOrganizers().stream()
-                        .filter(eo -> eo.getId() != null && eo.getName() != null && !eo.getName().isBlank())
-                        .findFirst();
-                if (named.isPresent()) return named.get().getId();
-                EventOrganizer first = ev.getOrganizers().get(0);
-                if (first.getId() != null) return first.getId();
-            }
-        }
+        if (linked.size() == 1) return linked.iterator().next();
+        if (eventIds.isEmpty() && manageable.size() == 1) return manageable.iterator().next();
         return null;
     }
 

@@ -139,9 +139,11 @@ public final class BlogPostSpecs {
     /**
      * Posts the organizer-side caller may list: their own posts, plus posts whose whole event scope lies inside the events they may manage.
      */
-    public static Specification<BlogPost> organizerScope(String userId, Collection<String> manageable) {
+    public static Specification<BlogPost> organizerScope(String userId, Collection<String> manageable, Collection<String> organizerIds) {
         return (root, query, cb) -> {
-            Predicate owner = cb.equal(root.get("organizerId"), userId);
+            Predicate owner = organizerIds.isEmpty() ? cb.disjunction() : cb.or(
+                    root.get("organizerProfileId").in(organizerIds),
+                    cb.and(cb.isNull(root.get("organizerProfileId")), cb.equal(root.get("organizerId"), userId)));
             if (manageable.isEmpty()) return owner;
             Predicate anyLink = link(root, query, cb, null, null);
             Predicate outside = link(root, query, cb, null, manageable);

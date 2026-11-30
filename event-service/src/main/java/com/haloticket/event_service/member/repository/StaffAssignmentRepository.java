@@ -20,6 +20,12 @@ public interface StaffAssignmentRepository extends JpaRepository<StaffAssignment
     List<StaffAssignment> findByEventId(String eventId);
     /** Tìm phân công của một người dùng trong sự kiện; lỗi nếu có nhiều hơn một dòng. */
     Optional<StaffAssignment> findByEventIdAndUserId(String eventId, String userId);
+    /** Kiểm tra người dùng từng hoặc đang có phân công trên sự kiện (kể cả đã thu hồi) để chống xung đột lợi ích. */
+    boolean existsByEventIdAndUserId(String eventId, String userId);
+    /** Lấy mọi phân công của một người dùng theo trạng thái. */
+    List<StaffAssignment> findByUserIdAndStatus(String userId, StaffAssignmentStatus status);
+    List<StaffAssignment> findByOrganizerScopeIdAndUserId(String organizerScopeId, String userId);
+
     /** Tìm phân công theo email được mời trong sự kiện; lỗi nếu có nhiều hơn một dòng. */
     Optional<StaffAssignment> findByEventIdAndEmail(String eventId, String email);
     /** Lấy mọi phân công theo email trong sự kiện, kể cả khi bị trùng. */

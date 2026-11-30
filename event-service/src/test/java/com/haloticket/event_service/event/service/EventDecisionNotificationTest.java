@@ -78,7 +78,7 @@ class EventDecisionNotificationTest {
         String notes = "{\"flaggedFields\":[\"title\",\"dates\",\"hacker\"],\"noteText\":\"Sửa lại mô tả\","
                 + "\"flaggedQuotes\":[{\"field\":\"description\",\"text\":\"bán vũ khí\"}]}";
 
-        service.rejectEvent("ev1", "Mô tả quảng cáo hàng cấm", notes);
+        service.rejectEvent("ev1", "Mô tả quảng cáo hàng cấm", notes, false);
 
         Map<String, Object> sent = sentNotification();
         assertThat(sent.get("userId")).isEqualTo("owner-1");
@@ -94,7 +94,7 @@ class EventDecisionNotificationTest {
 
     @Test
     void aRejectionWithoutAnyFlagStillCarriesTheEventId() throws Exception {
-        service.rejectEvent("ev1", null, "not json at all");
+        service.rejectEvent("ev1", null, "not json at all", false);
 
         Map<String, Object> sent = sentNotification();
         assertThat(String.valueOf(sent.get("message"))).contains("Cần chỉnh sửa lại thông tin").doesNotContain("Mục cần sửa");
@@ -107,12 +107,24 @@ class EventDecisionNotificationTest {
     void aVeryLongReasonIsShortenedInTheNotificationButKeptWhole() {
         String longReason = "x".repeat(2000);
 
-        service.rejectEvent("ev1", longReason, null);
+        service.rejectEvent("ev1", longReason, null, false);
 
         assertThat(String.valueOf(sentNotification().get("message")).length()).isLessThan(900);
         ArgumentCaptor<Event> saved = ArgumentCaptor.forClass(Event.class);
         verify(eventRepository).save(saved.capture());
         assertThat(saved.getValue().getRejectionReason()).hasSize(2000);
+    }
+
+    @Test
+    void revisionRequestsPreserveTheReasonAndSendTheirOwnNotification() throws Exception {
+        service.rejectEvent("ev1", "Bổ sung thông tin liên hệ", null, true);
+
+        assertThat(sentNotification().get("type")).isEqualTo("EVENT_CHANGES_REQUESTED");
+        Event changed = eventRepository.findById("ev1").orElseThrow();
+        assertThat(changed.getEventApprovalStatus()).isEqualTo(EventApprovalStatus.REJECTED);
+        JsonNode decision = json.readTree(changed.getModerationHistory()).get(0);
+        assertThat(decision.path("action").asText()).isEqualTo("CHANGES_REQUESTED");
+        assertThat(decision.path("reason").asText()).isEqualTo("Bổ sung thông tin liên hệ");
     }
 
     @Test

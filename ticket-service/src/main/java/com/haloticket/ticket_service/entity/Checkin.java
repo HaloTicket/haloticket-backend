@@ -25,6 +25,12 @@ public class Checkin {
     @Column(name = "event_id", nullable = false)
     private String eventId;
 
+    @Column(name = "checked_in_user_id")
+    private String checkedInUserId;
+
+    @Column(name = "showtime_id")
+    private String showtimeId;
+
     @Column(name = "staff_assignment_id")
     private String staffAssignmentId;
 

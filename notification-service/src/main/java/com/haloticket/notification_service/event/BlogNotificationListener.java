@@ -2,6 +2,7 @@ package com.haloticket.notification_service.event;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.haloticket.notification_service.enums.NotificationVisibility;
 import com.haloticket.notification_service.service.NotificationService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -28,6 +29,9 @@ public class BlogNotificationListener {
             topics = "${notification.kafka.blog-topic:haloticket.blog.notification.v1}",
             groupId = "${notification.kafka.blog-group:notification-service-blog}")
     public void onBlogNotification(ConsumerRecord<String, String> record) throws Exception {
+        if (record == null || record.value() == null || record.value().isBlank()) {
+            return;
+        }
         JsonNode node = objectMapper.readTree(record.value());
         String eventId = text(node, "eventId");
         String eventType = text(node, "eventType");
@@ -40,12 +44,18 @@ public class BlogNotificationListener {
         String stableEventId = eventId.isBlank() ? DirectNotificationEventKey.kafkaRecordKey(record) : eventId;
 
         String revisionId = text(node, "revisionId");
+        String versionNumber = text(node, "versionNumber");
         String slug = text(node, "slug");
         String postTitle = text(node, "postTitle");
         String requestType = text(node, "requestType");
+        String occurredAt = text(node, "occurredAt");
         String reason = text(node, "reason");
         String deepLink = text(node, "deepLink");
         String manageDeepLink = text(node, "manageDeepLink");
+        String organizerId = text(node, "organizerId");
+        String organizerName = text(node, "organizerName");
+        String eventIdRef = text(node, "eventIdRef");
+        String actorId = text(node, "actorId");
 
         String safeTitle = postTitle.isBlank() ? "Bài viết Blog" : postTitle;
         boolean isEdit = "EDIT".equalsIgnoreCase(requestType);
@@ -80,6 +90,18 @@ public class BlogNotificationListener {
                 if (!reason.isBlank()) sb.append(" Lý do: ").append(reason);
                 message = sb.toString();
             }
+            case "BLOG_RESTORED" -> {
+                title = "Bài viết Blog đã được khôi phục";
+                StringBuilder sb = new StringBuilder("Bài viết \"" + safeTitle + "\" đã được khôi phục hiển thị công khai.");
+                if (!reason.isBlank()) sb.append(" Ghi chú: ").append(reason);
+                message = sb.toString();
+            }
+            case "BLOG_PUBLISHED" -> {
+                title = "Bài viết Blog mới đã xuất bản";
+                message = organizerName.isBlank()
+                        ? "Bài viết \"" + safeTitle + "\" đã được xuất bản công khai."
+                        : organizerName + " vừa xuất bản bài viết \"" + safeTitle + "\".";
+            }
             default -> {
                 log.warn("Bỏ qua loại sự kiện thông báo Blog không hỗ trợ: {}", eventType);
                 return;
@@ -89,14 +111,29 @@ public class BlogNotificationListener {
         Map<String, String> variables = new LinkedHashMap<>();
         variables.put("postId", postId);
         if (!revisionId.isBlank()) variables.put("revisionId", revisionId);
+        if (!versionNumber.isBlank()) variables.put("versionNumber", versionNumber);
         if (!slug.isBlank()) variables.put("slug", slug);
+        if (!postTitle.isBlank()) variables.put("postTitle", postTitle);
         if (!requestType.isBlank()) variables.put("requestType", requestType);
+        if (!occurredAt.isBlank()) variables.put("occurredAt", occurredAt);
         if (!reason.isBlank()) variables.put("reason", reason);
         if (!deepLink.isBlank()) variables.put("deepLink", deepLink);
         if (!manageDeepLink.isBlank()) variables.put("manageDeepLink", manageDeepLink);
+        if (!organizerId.isBlank()) variables.put("organizerId", organizerId);
+        if (!organizerName.isBlank()) variables.put("organizerName", organizerName);
+        if (!eventIdRef.isBlank()) variables.put("eventIdRef", eventIdRef);
+        if (!actorId.isBlank()) variables.put("actorId", actorId);
 
         String variablesJson = objectMapper.writeValueAsString(variables);
-        notificationService.publishDirectEvent(stableEventId, recipientUserId, eventType, title, message, variablesJson);
+        notificationService.publishDirectEvent(
+                stableEventId, recipientUserId, eventType, title, message, variablesJson, resolveVisibility(eventType));
+    }
+
+    private static NotificationVisibility resolveVisibility(String eventType) {
+        return switch (eventType) {
+            case "BLOG_APPROVED", "BLOG_REJECTED", "BLOG_UNPUBLISHED", "BLOG_RESTORED" -> NotificationVisibility.STAFF;
+            default -> NotificationVisibility.PUBLIC;
+        };
     }
 
     private static String text(JsonNode node, String field) {

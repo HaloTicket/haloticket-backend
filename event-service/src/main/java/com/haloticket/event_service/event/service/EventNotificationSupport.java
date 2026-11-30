@@ -1,6 +1,9 @@
 package com.haloticket.event_service.event.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.haloticket.event_service.blog.entity.BlogNotificationOutbox;
+import com.haloticket.event_service.blog.repository.BlogNotificationOutboxRepository;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.haloticket.event_service.event.entity.Event;
 import com.haloticket.event_service.event.model.EventApprovalStatus;
@@ -15,6 +18,8 @@ import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDateTime;
+import java.time.Instant;
+import java.util.UUID;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -24,7 +29,7 @@ import java.util.stream.Collectors;
 
 /** Hỗ trợ dựng nội dung và phát thông báo vòng đời sự kiện qua Kafka và notification-service. */
 @Component
-class EventNotificationSupport {
+public class EventNotificationSupport {
 
     /** Các mục trong biểu mẫu từ chối mà admin có thể đánh dấu, kèm nhãn mà nhà tổ chức đọc trong thông báo. */
     private static final Map<String, String> FLAG_LABELS = Map.of(
@@ -35,16 +40,18 @@ class EventNotificationSupport {
     private final ObjectMapper objectMapper;
     private final NotificationServiceClient notificationServiceClient;
     private final KafkaTemplate<String, Object> kafkaTemplate;
+    private final BlogNotificationOutboxRepository outbox;
 
     @Autowired
     EventNotificationSupport(
             StaffAssignmentRepository staffAssignmentRepository,
             ObjectMapper objectMapper,
             ObjectProvider<NotificationServiceClient> notificationClientProvider,
-            ObjectProvider<KafkaTemplate<String, Object>> kafkaTemplateProvider) {
+            ObjectProvider<KafkaTemplate<String, Object>> kafkaTemplateProvider,
+            BlogNotificationOutboxRepository outbox) {
         this(staffAssignmentRepository, objectMapper,
                 notificationClientProvider != null ? notificationClientProvider.getIfAvailable() : null,
-                kafkaTemplateProvider != null ? kafkaTemplateProvider.getIfAvailable() : null);
+                kafkaTemplateProvider != null ? kafkaTemplateProvider.getIfAvailable() : null, outbox);
     }
 
     EventNotificationSupport(
@@ -52,14 +59,22 @@ class EventNotificationSupport {
             ObjectMapper objectMapper,
             NotificationServiceClient notificationServiceClient,
             KafkaTemplate<String, Object> kafkaTemplate) {
+        this(staffAssignmentRepository, objectMapper, notificationServiceClient, kafkaTemplate, null);
+    }
+
+    private EventNotificationSupport(StaffAssignmentRepository staffAssignmentRepository, ObjectMapper objectMapper,
+            NotificationServiceClient notificationServiceClient, KafkaTemplate<String, Object> kafkaTemplate,
+            BlogNotificationOutboxRepository outbox) {
         this.staffAssignmentRepository = staffAssignmentRepository;
         this.objectMapper = objectMapper;
         this.notificationServiceClient = notificationServiceClient;
         this.kafkaTemplate = kafkaTemplate;
+        this.outbox = outbox;
     }
 
     /** Người được báo về kết quả duyệt: OWNER đang hoạt động trong phân công của sự kiện; không có thì dùng giá trị mặc định {@code user_default_id}. */
     String recipientOf(Event event) {
+        if (event.getCreatedBy() != null && !event.getCreatedBy().isBlank()) return event.getCreatedBy();
         return staffAssignmentRepository.findByEventId(event.getId()).stream()
                 .filter(a -> a.getRole() == StaffRole.OWNER
                         && a.getStatus() == StaffAssignmentStatus.ACTIVE && a.getUserId() != null)
@@ -67,8 +82,9 @@ class EventNotificationSupport {
     }
 
     /** Gửi thông báo kết quả duyệt (lần đầu hoặc duyệt bản cập nhật) tới chủ sự kiện. */
-    void notifyApprovalDecision(Event event, String recipientUserId, EventApprovalStatus prevStatus) {
+    void notifyApprovalDecision(Event event, String recipientUserId, EventApprovalStatus prevStatus, boolean registration) {
         Map<String, Object> approvalVariables = eventNotificationVariables(event, List.of());
+        if (registration) approvalVariables.put("organizerRegistration", true);
         if (prevStatus == EventApprovalStatus.UPDATE_PENDING) {
             publish(recipientUserId, "EVENT_UPDATE_APPROVED", "Sự kiện đã được phê duyệt cập nhật!",
                     "Các thay đổi cập nhật cho sự kiện \"" + event.getTitle() + "\" đã được phê duyệt.", approvalVariables);
@@ -79,10 +95,16 @@ class EventNotificationSupport {
     }
 
     /** Gửi thông báo từ chối sự kiện kèm lý do, các mục cần sửa và đường dẫn tới trang chỉnh sửa. */
-    void notifyRejection(Event event, String recipientUserId, String reason, String notes) {
+    void notifyRejection(Event event, String recipientUserId, String reason, String notes, boolean requestChanges) {
         List<String> flagged = flaggedFieldsOf(notes);
         String where = flagged.isEmpty() ? "" : " Mục cần sửa: "
                 + flagged.stream().map(FLAG_LABELS::get).collect(Collectors.joining(", ")) + ".";
+        if (requestChanges) {
+            publish(recipientUserId, "EVENT_CHANGES_REQUESTED", "Hồ sơ sự kiện cần chỉnh sửa",
+                    "Hồ sơ sự kiện \"" + event.getTitle() + "\" cần chỉnh sửa. " + shorten(reason, 500) + where,
+                    eventNotificationVariables(event, flagged));
+            return;
+        }
         publish(recipientUserId, "EVENT_REJECTED", "Sự kiện đã bị từ chối, xem lý do.",
                 "Sự kiện \"" + event.getTitle() + "\" của bạn bị từ chối phê duyệt. Lý do: "
                         + shorten(reason != null && !reason.isBlank() ? reason : "Cần chỉnh sửa lại thông tin.", 500) + "."
@@ -103,7 +125,7 @@ class EventNotificationSupport {
      * @param message nội dung
      * @param variables dữ liệu kèm theo (dạng JSON), có thể null
      */
-    void publish(String userId, String type, String title, String message, Map<String, Object> variables) {
+    public void publish(String userId, String type, String title, String message, Map<String, Object> variables) {
         if (userId == null || userId.isBlank()) return;
 
         Map<String, String> payload = new HashMap<>();
@@ -121,6 +143,11 @@ class EventNotificationSupport {
             }
         }
 
+        if (outbox != null && TransactionSynchronizationManager.isActualTransactionActive()) {
+            enqueue(userId, type, "DIRECT", payload);
+            return;
+        }
+
         if (kafkaTemplate != null) {
             try {
                 String json = objectMapper.writeValueAsString(payload);
@@ -136,6 +163,21 @@ class EventNotificationSupport {
             } catch (Exception e) {
                 // bỏ qua lỗi, thông báo không được làm hỏng nghiệp vụ chính
             }
+        }
+    }
+
+    public void enqueueOrganizerRoleGrant(String userId) {
+        if (outbox != null) enqueue(userId, "ORGANIZER_ROLE_GRANT", "ORGANIZER_ROLE", Map.of());
+    }
+
+    private void enqueue(String userId, String type, String channel, Map<String, String> payload) {
+        try {
+            Instant now = Instant.now();
+            outbox.save(BlogNotificationOutbox.builder().eventKey(UUID.randomUUID().toString())
+                    .postId(userId).eventType(type).deliveryChannel(channel).payload(objectMapper.writeValueAsString(payload))
+                    .status(BlogNotificationOutbox.STATUS_PENDING).createdAt(now).nextAttemptAt(now).build());
+        } catch (com.fasterxml.jackson.core.JsonProcessingException failure) {
+            throw new IllegalStateException("Could not serialize event notification", failure);
         }
     }
 
@@ -159,6 +201,7 @@ class EventNotificationSupport {
     private static Map<String, Object> eventNotificationVariables(Event event, List<String> flaggedFields) {
         Map<String, Object> variables = new LinkedHashMap<>();
         variables.put("eventId", event.getId());
+        if (Boolean.TRUE.equals(event.getRegisterNewOrganizer())) variables.put("organizerRegistration", true);
         variables.put("link", "/organizer/events/" + event.getId() + "/manage/edit");
         if (!flaggedFields.isEmpty()) variables.put("flaggedFields", flaggedFields);
         return variables;

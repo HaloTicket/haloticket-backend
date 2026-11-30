@@ -19,6 +19,7 @@ import com.haloticket.event_service.event.repository.SearchLogRepository;
 import com.haloticket.event_service.event.search.EventSearchCriteria;
 import com.haloticket.event_service.event.service.TicketSyncService.Batch;
 import com.haloticket.event_service.member.repository.StaffAssignmentRepository;
+import com.haloticket.event_service.shared.authz.EventPermissions;
 import com.haloticket.event_service.shared.client.OrganizerEligibilityResponse;
 import com.haloticket.event_service.shared.client.OrganizerPayoutAccountRequest;
 import com.haloticket.event_service.shared.client.PaymentServiceClient;
@@ -54,6 +55,7 @@ public class EventServiceImpl implements EventService {
     private final EventNotificationSupport notificationSupport;
     private final EventSearchService searchService;
     private final EventApprovalService approvalService;
+    private final EventPermissions eventPermissions;
 
     @Autowired
     public EventServiceImpl(
@@ -67,7 +69,8 @@ public class EventServiceImpl implements EventService {
             EventResponseMapper responseMapper,
             EventNotificationSupport notificationSupport,
             EventSearchService searchService,
-            EventApprovalService approvalService) {
+            EventApprovalService approvalService,
+            EventPermissions eventPermissions) {
         this.eventRepository = eventRepository;
         this.eventOrganizerRepository = eventOrganizerRepository;
         this.paymentServiceClient = paymentServiceClient;
@@ -79,6 +82,7 @@ public class EventServiceImpl implements EventService {
         this.notificationSupport = notificationSupport;
         this.searchService = searchService;
         this.approvalService = approvalService;
+        this.eventPermissions = eventPermissions;
     }
 
     /** Constructor thuận tiện cho unit test khởi tạo trực tiếp không qua Spring context. */
@@ -110,6 +114,7 @@ public class EventServiceImpl implements EventService {
                 (org.springframework.kafka.core.KafkaTemplate<String, Object>) null);
         this.searchService = new EventSearchService(
                 eventRepository, eventCategoryRepository, searchLogRepository, responseMapper);
+        this.eventPermissions = null;
         this.approvalService = new EventApprovalService(
                 eventRepository, staffAssignmentRepository, userServiceClient, userInternalServiceClient,
                 (com.haloticket.event_service.shared.client.BookingInternalServiceClient) null,
@@ -133,8 +138,9 @@ public class EventServiceImpl implements EventService {
         if (request == null)
             return null;
 
-        OrganizerEligibilityResponse eligibility = requireEligibleOrganizer(userServiceClient, authorization);
-        String uid = eligibility.userId();
+        String uid = "DRAFT".equalsIgnoreCase(request.getStatus())
+                ? requireApplicant(userServiceClient, authorization).userId()
+                : requireEligibleOrganizer(userServiceClient, authorization).userId();
 
         EventCatalogWriter.Saved result = catalogWriter.save(request, uid);
         Event saved = result.event();
@@ -149,17 +155,16 @@ public class EventServiceImpl implements EventService {
         } catch (TicketSyncFailedException | TicketSyncRejectedException e) {
             syncFailure = e; // sự kiện vẫn được lưu và phần còn lại vẫn chạy; lỗi chỉ được ném cho bên gọi ở cuối
         }
-        syncPayoutAccountToPaymentService(uid, request, authorization);
+        if (saved.getEventApprovalStatus() != EventApprovalStatus.DRAFT
+                && syncPayoutAccountToPaymentService(uid, request, authorization)
+                && Boolean.FALSE.equals(saved.getDraftPayoutSynced())) {
+            catalogWriter.markDraftPayoutSynced(saved.getId(), saved.getDraftPayoutData());
+        }
 
-        boolean isNewlySubmitted = (oldApprovalStatus == null || oldApprovalStatus == EventApprovalStatus.DRAFT)
-                && saved.getEventApprovalStatus() == EventApprovalStatus.PENDING;
         boolean isUpdatedApproval = (oldApprovalStatus == EventApprovalStatus.APPROVED || oldApprovalStatus == EventApprovalStatus.UPDATE_PENDING)
                 && saved.getEventApprovalStatus() == EventApprovalStatus.UPDATE_PENDING;
 
-        if (isNewlySubmitted) {
-            notificationSupport.publish("ADMIN", "NEW_EVENT_APPROVAL", "Sự kiện mới cần duyệt",
-                    "Sự kiện \"" + saved.getTitle() + "\" vừa được gửi yêu cầu phê duyệt.");
-        } else if (isUpdatedApproval) {
+        if (isUpdatedApproval) {
             notificationSupport.publish("ADMIN", "EVENT_UPDATED", "Sự kiện cập nhật thông tin",
                     "Sự kiện \"" + saved.getTitle() + "\" đã được Ban tổ chức cập nhật thông tin và cần xem xét.");
         }
@@ -182,6 +187,11 @@ public class EventServiceImpl implements EventService {
         }
         request.setEventId(id);
         return createEvent(request, authorization);
+    }
+
+    @Override
+    public void deleteDraft(String id, String authorization) {
+        catalogWriter.deleteDraft(id, requireApplicant(userServiceClient, authorization).userId());
     }
 
     /** Gửi lại bản chụp {@code ticketsData} đã lưu sang ticket-service (ở đó là upsert). Quyền do nơi gọi kiểm tra. Ném 409 {@code NO_TICKETS_TO_SYNC} khi không có vé nào để gửi. */
@@ -229,24 +239,31 @@ public class EventServiceImpl implements EventService {
     /** Lấy các sự kiện mà người gọi có phân công ACTIVE (mọi vai trò). Không xác định được người dùng thì trả danh sách rỗng. */
     @Override
     public List<EventResponse> getMyEvents(String authorization) {
-        try {
-            OrganizerEligibilityResponse eligibility = userServiceClient.getOrganizerEligibility(authorization);
-            if (eligibility != null && eligibility.userId() != null) {
-                return eventRepository.findMyEvents(eligibility.userId()).stream()
-                        .map(responseMapper::toEventResponse)
-                        .collect(Collectors.toList());
-            }
-        } catch (Exception e) {
-            System.out.println("DEBUG: Failed to get user eligibility for my-events: " + e.getMessage());
-        }
-        return new ArrayList<>();
+        String callerId = requireApplicant(userServiceClient, authorization).userId();
+        return eventRepository.findMyEvents(callerId).stream()
+                .map(event -> {
+                    EventResponse response = responseMapper.toEventSummary(event);
+                    if (callerId.equals(event.getCreatedBy())) {
+                        if (event.getEventApprovalStatus() == EventApprovalStatus.DRAFT) {
+                            response.setClientDraftKey(event.getClientDraftKey());
+                        }
+                        if (Boolean.TRUE.equals(event.getRegisterNewOrganizer())) {
+                            response.setDraftPayoutSynced(event.getDraftPayoutSynced());
+                        }
+                    }
+                    if (eventPermissions != null) {
+                        response.setManagementPermissions(eventPermissions.forUser(callerId, event.getId(), false)
+                                .permissions().stream().map(Enum::name).toList());
+                    }
+                    return response;
+                }).toList();
     }
 
     /** Lấy chi tiết sự kiện theo id; trả về null khi không có sự kiện đó (controller trả 404). Không được thay bằng sự kiện khác. */
     @Override
     public EventResponse getEventById(String id) {
-        return eventRepository.findById(id)
-                .map(responseMapper::toEventResponse)
+        return eventRepository.findById(id).filter(event -> event.getDraftDeletedAt() == null)
+                .map(responseMapper::toEventResponseWithPayoutDraft)
                 .orElse(null);
     }
 
@@ -286,8 +303,8 @@ public class EventServiceImpl implements EventService {
     }
 
     @Override
-    public EventResponse rejectEvent(String id, String reason, String notes) {
-        return approvalService.rejectEvent(id, reason, notes);
+    public EventResponse rejectEvent(String id, String reason, String notes, boolean requestChanges) {
+        return approvalService.rejectEvent(id, reason, notes, requestChanges);
     }
 
     @Override
@@ -316,6 +333,21 @@ public class EventServiceImpl implements EventService {
         } catch (Exception exception) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "EKYC_STATUS_UNAVAILABLE");
         }
+    }
+
+    static OrganizerEligibilityResponse requireApplicant(UserServiceClient client, String authorization) {
+        OrganizerEligibilityResponse applicant;
+        try {
+            applicant = client.getOrganizerEligibility(authorization);
+        } catch (feign.FeignException.Unauthorized | feign.FeignException.Forbidden denied) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "UNAUTHORIZED", denied);
+        } catch (Exception unavailable) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "USER_SERVICE_UNAVAILABLE", unavailable);
+        }
+        if (applicant == null || applicant.userId() == null) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "UNAUTHORIZED");
+        }
+        return applicant;
     }
 
     /** Đọc bản chụp vé lưu dạng JSON của sự kiện; JSON hỏng hoặc rỗng thì trả danh sách rỗng. */
@@ -368,9 +400,8 @@ public class EventServiceImpl implements EventService {
     }
 
     /** Đồng bộ tài khoản nhận tiền của nhà tổ chức sang payment-service khi request có chủ tài khoản. Lỗi chỉ in cảnh báo, không làm hỏng việc lưu sự kiện. */
-    private void syncPayoutAccountToPaymentService(String userId, EventCreateRequest request, String authorization) {
-        if (userId == null || request.getAccountHolder() == null || request.getAccountHolder().trim().isEmpty())
-            return;
+    private boolean syncPayoutAccountToPaymentService(String userId, EventCreateRequest request, String authorization) {
+        if (userId == null || request.getAccountHolder() == null || request.getAccountHolder().isBlank()) return false;
         try {
             OrganizerPayoutAccountRequest payoutReq = OrganizerPayoutAccountRequest.builder()
                     .organizerUserId(userId)
@@ -385,8 +416,10 @@ public class EventServiceImpl implements EventService {
                     .build();
 
             paymentServiceClient.saveOrUpdatePayoutAccount(authorization, payoutReq);
+            return true;
         } catch (Exception e) {
-            System.err.println("Warning: Could not sync payout account to payment-service: " + e.getMessage());
+            log.warn("Payout handoff failed for event registration: {}", e.getClass().getSimpleName());
+            return false;
         }
     }
 }

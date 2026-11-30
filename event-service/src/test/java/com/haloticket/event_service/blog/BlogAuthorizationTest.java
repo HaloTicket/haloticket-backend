@@ -17,6 +17,11 @@ import com.haloticket.event_service.member.model.StaffAssignmentStatus;
 import com.haloticket.event_service.member.model.StaffRole;
 import com.haloticket.event_service.event.repository.EventRepository;
 import com.haloticket.event_service.member.repository.StaffAssignmentRepository;
+import com.haloticket.event_service.organizer.entity.OrganizerMember;
+import com.haloticket.event_service.organizer.model.OrganizerMemberRole;
+import com.haloticket.event_service.organizer.repository.OrganizerMemberRepository;
+import com.haloticket.event_service.event.entity.EventOrganizer;
+import com.haloticket.event_service.event.repository.EventOrganizerRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -88,6 +93,10 @@ class BlogAuthorizationTest {
     String eventA2;
     String eventB;
 
+    @Autowired EventOrganizerRepository organizers;
+
+    @Autowired OrganizerMemberRepository organizationMembers;
+
     @BeforeEach
     void setUp() {
         logs.deleteAll();
@@ -98,6 +107,12 @@ class BlogAuthorizationTest {
         categories.deleteAll();
         assignments.deleteAll();
         events.deleteAll();
+        organizationMembers.deleteAll();
+        organizers.deleteAll();
+        EventOrganizer organizer = organizers.save(EventOrganizer.builder().name("Approved organizer")
+                .userId("u-owner-a").build());
+        organizationMembers.save(OrganizerMember.builder().organizerId(organizer.getId())
+                .userId("u-owner-a").role(OrganizerMemberRole.OWNER).build());
         callerIds.clear();
 
         when(users.getOrganizerEligibility(anyString())).thenAnswer(call -> {

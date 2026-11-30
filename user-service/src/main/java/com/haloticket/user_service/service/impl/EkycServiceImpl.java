@@ -8,7 +8,6 @@ import com.haloticket.user_service.entity.EkycProfile;
 import com.haloticket.user_service.entity.User;
 import com.haloticket.user_service.enums.EkycAttemptStatus;
 import com.haloticket.user_service.enums.EkycVerificationStatus;
-import com.haloticket.user_service.enums.Role;
 import com.haloticket.user_service.enums.UserStatus;
 import com.haloticket.user_service.repository.EkycAttemptRepository;
 import com.haloticket.user_service.repository.EkycProfileRepository;
@@ -29,7 +28,6 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.io.IOException;
-import java.util.HashSet;
 import java.util.Optional;
 import javax.imageio.ImageIO;
 
@@ -143,7 +141,7 @@ public class EkycServiceImpl implements EkycService {
 
     /**
      * Xác minh một phiên: kiểm tra phiên và ảnh, gọi VNPT, áp dụng chính sách quyết định, loại giấy tờ hết hạn hoặc đã dùng cho tài khoản khác,
-     * rồi lưu hồ sơ (số giấy tờ được che, chỉ giữ mã băm) và cấp vai trò {@code ORGANIZER}. Kết quả bị từ chối được ghi vào lần thử
+     * rồi lưu hồ sơ (số giấy tờ được che, chỉ giữ mã băm) để xác minh danh tính. Kết quả bị từ chối được ghi vào lần thử
      * và trả về trong phản hồi, không rollback giao dịch.
      *
      * @throws ResponseStatusException HTTP 404 khi không thấy phiên, 409 khi đã xử lý, 410 khi hết hạn, 400 khi ảnh hoặc đối soát lỗi
@@ -264,8 +262,6 @@ public class EkycServiceImpl implements EkycService {
         attempt.setStatus(EkycAttemptStatus.PASSED);
         attempt.setFailureReason(null);
         attemptRepository.save(attempt);
-        if (user.getRoles() == null) user.setRoles(new HashSet<>());
-        user.getRoles().add(Role.ORGANIZER);
         userRepository.save(user);
         return toStatus(profile, null);
     }

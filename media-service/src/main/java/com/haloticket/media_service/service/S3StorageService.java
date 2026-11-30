@@ -1,18 +1,36 @@
 package com.haloticket.media_service.service;
 
+import com.haloticket.media_service.dto.request.PresignUploadRequest;
 import com.haloticket.media_service.dto.response.FileUploadResponse;
-import lombok.RequiredArgsConstructor;
+import com.haloticket.media_service.dto.response.MediaInspectResponse;
+import com.haloticket.media_service.dto.response.PresignUploadResponse;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
+import software.amazon.awssdk.core.ResponseInputStream;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
+import software.amazon.awssdk.services.s3.model.GetObjectRequest;
+import software.amazon.awssdk.services.s3.model.GetObjectResponse;
+import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
+import software.amazon.awssdk.services.s3.model.HeadObjectResponse;
+import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
+import software.amazon.awssdk.services.s3.model.S3Exception;
+import software.amazon.awssdk.services.s3.presigner.S3Presigner;
+import software.amazon.awssdk.services.s3.presigner.model.PresignedPutObjectRequest;
+import software.amazon.awssdk.services.s3.presigner.model.PutObjectPresignRequest;
 
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.time.Duration;
 import java.util.Base64;
 import java.util.Locale;
 import java.util.Map;
@@ -24,7 +42,6 @@ import java.util.UUID;
  * Tên bucket và vùng có thể bị ghi đè bởi system property {@code AWS_S3_BUCKET} và {@code AWS_REGION}.
  */
 @Service
-@RequiredArgsConstructor
 @Slf4j
 public class S3StorageService {
 
@@ -37,6 +54,15 @@ public class S3StorageService {
             "image/gif", ".gif",
             "image/svg+xml", ".svg");
 
+    private static final Map<String, String> ALLOWED_RASTER_IMAGE_TYPES = Map.of(
+            "image/jpeg", ".jpg",
+            "image/jpg", ".jpg",
+            "image/png", ".png",
+            "image/webp", ".webp");
+
+    private static final long MAX_PRESIGN_BYTES = 5_242_880L;
+    private static final long PRESIGN_TTL_SECONDS = 600L;
+
     /** Thư mục mặc định khi client không gửi hoặc gửi giá trị không hợp lệ. */
     private static final String DEFAULT_FOLDER = "media";
 
@@ -44,6 +70,17 @@ public class S3StorageService {
     private static final Pattern SAFE_FOLDER = Pattern.compile("[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+){0,2}");
 
     private final S3Client s3Client;
+    private final S3Presigner s3Presigner;
+
+    public S3StorageService(S3Client s3Client) {
+        this(s3Client, null);
+    }
+
+    @Autowired
+    public S3StorageService(S3Client s3Client, ObjectProvider<S3Presigner> s3PresignerProvider) {
+        this.s3Client = s3Client;
+        this.s3Presigner = s3PresignerProvider != null ? s3PresignerProvider.getIfAvailable() : null;
+    }
 
     @Value("${aws.s3.bucket:haloticket-media-bucket}")
     private String bucketName;
@@ -208,6 +245,144 @@ public class S3StorageService {
      * @param key khóa đối tượng
      * @return URL của tệp
      */
+    /**
+     * Tạo URL PUT ký sẵn trên S3 (thời hạn 10 phút) cho ảnh raster JPEG/PNG/WebP tối đa 5 MB.
+     */
+    public PresignUploadResponse generatePresignedUpload(PresignUploadRequest request) {
+        if (s3Presigner == null) {
+            throw new IllegalStateException("S3Presigner is not configured");
+        }
+        if (request == null || request.contentType() == null || request.contentType().isBlank()) {
+            throw new IllegalArgumentException("Content-Type is required");
+        }
+        String normalizedType = request.contentType().trim().toLowerCase(Locale.ROOT);
+        String extension = ALLOWED_RASTER_IMAGE_TYPES.get(normalizedType);
+        if (extension == null) {
+            throw new IllegalArgumentException("Only raster images (JPG, PNG, WEBP) are allowed for presign");
+        }
+        if (request.contentLength() != null && (request.contentLength() <= 0 || request.contentLength() > MAX_PRESIGN_BYTES)) {
+            throw new IllegalArgumentException("File size must be between 1 byte and 5 MB");
+        }
+
+        String folderPrefix = sanitizeFolder(request.folder());
+        String key = folderPrefix + "/" + UUID.randomUUID() + extension;
+        String actualBucket = System.getProperty("AWS_S3_BUCKET", bucketName);
+
+        PutObjectRequest putRequest = PutObjectRequest.builder()
+                .bucket(actualBucket)
+                .key(key)
+                .contentType(normalizedType)
+                .build();
+        PutObjectPresignRequest presignRequest = PutObjectPresignRequest.builder()
+                .signatureDuration(Duration.ofSeconds(PRESIGN_TTL_SECONDS))
+                .putObjectRequest(putRequest)
+                .build();
+        PresignedPutObjectRequest presigned = s3Presigner.presignPutObject(presignRequest);
+
+        return new PresignUploadResponse(
+                key,
+                presigned.url().toString(),
+                buildPublicUrl(actualBucket, key),
+                Map.of("Content-Type", normalizedType),
+                PRESIGN_TTL_SECONDS,
+                normalizedType
+        );
+    }
+
+    /**
+     * Kiểm tra đối tượng đã tải lên S3 bằng kích thước và chữ ký byte thực tế (magic bytes).
+     */
+    public MediaInspectResponse inspectObject(String key) {
+        if (key == null || key.isBlank() || key.contains("..") || key.startsWith("/")) {
+            throw new IllegalArgumentException("Invalid object key");
+        }
+        String cleanKey = key.trim();
+        String actualBucket = System.getProperty("AWS_S3_BUCKET", bucketName);
+        try {
+            HeadObjectResponse head = s3Client.headObject(HeadObjectRequest.builder()
+                    .bucket(actualBucket)
+                    .key(cleanKey)
+                    .build());
+            long size = head.contentLength() != null ? head.contentLength() : 0L;
+            String publicUrl = buildPublicUrl(actualBucket, cleanKey);
+            if (size <= 0 || size > MAX_PRESIGN_BYTES) {
+                return new MediaInspectResponse(true, cleanKey, publicUrl, size, null, false, null, null);
+            }
+            byte[] bytes;
+            try (ResponseInputStream<GetObjectResponse> objStream = s3Client.getObject(GetObjectRequest.builder()
+                    .bucket(actualBucket)
+                    .key(cleanKey)
+                    .build())) {
+                bytes = readBounded(objStream, (int) MAX_PRESIGN_BYTES + 1);
+            }
+            if (bytes.length == 0 || bytes.length > MAX_PRESIGN_BYTES) {
+                return new MediaInspectResponse(true, cleanKey, publicUrl, (long) bytes.length, null, false, null, null);
+            }
+            String detectedMime = detectRasterMime(bytes);
+            if (detectedMime == null) {
+                return new MediaInspectResponse(true, cleanKey, publicUrl, (long) bytes.length, null, false, null, null);
+            }
+            Integer width = null;
+            Integer height = null;
+            boolean decodable = true;
+            if (!"image/webp".equals(detectedMime)) {
+                BufferedImage img = ImageIO.read(new ByteArrayInputStream(bytes));
+                if (img == null || img.getWidth() <= 0 || img.getHeight() <= 0) {
+                    decodable = false;
+                } else {
+                    width = img.getWidth();
+                    height = img.getHeight();
+                }
+            }
+            return new MediaInspectResponse(true, cleanKey, publicUrl, (long) bytes.length, detectedMime, decodable, width, height);
+        } catch (NoSuchKeyException missing) {
+            return new MediaInspectResponse(false, cleanKey, null, null, null, false, null, null);
+        } catch (S3Exception s3Ex) {
+            if (s3Ex.statusCode() == 404) {
+                return new MediaInspectResponse(false, cleanKey, null, null, null, false, null, null);
+            }
+            throw new RuntimeException("AWS S3 Inspect Error: " + s3Ex.getMessage(), s3Ex);
+        } catch (Exception e) {
+            throw new RuntimeException("AWS S3 Inspect Error: " + e.getMessage(), e);
+        }
+    }
+
+    private static byte[] readBounded(InputStream in, int maxBytes) throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int total = 0;
+        int read;
+        while ((read = in.read(buf)) != -1) {
+            total += read;
+            if (total > maxBytes) {
+                return new byte[maxBytes];
+            }
+            out.write(buf, 0, read);
+        }
+        return out.toByteArray();
+    }
+
+    static String detectRasterMime(byte[] bytes) {
+        if (bytes.length >= 3
+                && (bytes[0] & 0xFF) == 0xFF
+                && (bytes[1] & 0xFF) == 0xD8
+                && (bytes[2] & 0xFF) == 0xFF) {
+            return "image/jpeg";
+        }
+        if (bytes.length >= 8
+                && (bytes[0] & 0xFF) == 0x89
+                && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47
+                && bytes[4] == 0x0D && bytes[5] == 0x0A && bytes[6] == 0x1A && bytes[7] == 0x0A) {
+            return "image/png";
+        }
+        if (bytes.length >= 12
+                && bytes[0] == 'R' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == 'F'
+                && bytes[8] == 'W' && bytes[9] == 'E' && bytes[10] == 'B' && bytes[11] == 'P') {
+            return "image/webp";
+        }
+        return null;
+    }
+
     private String buildPublicUrl(String bucket, String key) {
         String actualRegion = System.getProperty("AWS_REGION", region);
         if (endpoint != null && !endpoint.trim().isEmpty()) {

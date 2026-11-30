@@ -28,6 +28,9 @@ public class StaffAssignment {
     @Column(name = "user_id", nullable = false)
     private String userId; // liên kết sang user-service
 
+    @Column(name = "organizer_scope_id")
+    private String organizerScopeId;
+
     private String email;
 
     private String name;

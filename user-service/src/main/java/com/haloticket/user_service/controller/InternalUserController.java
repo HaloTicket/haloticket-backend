@@ -4,6 +4,10 @@ import com.haloticket.user_service.dto.request.UserInviteRequest;
 import com.haloticket.user_service.dto.response.UserInviteResponse;
 import com.haloticket.user_service.service.UserService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.web.bind.annotation.RequestHeader;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -28,6 +32,9 @@ public class InternalUserController {
     private static final Logger log = LoggerFactory.getLogger(InternalUserController.class);
 
     private final UserService userService;
+
+    @Value("${authz.event-scope.internal-token:}")
+    private String internalToken;
 
     /**
      * Mời người dùng theo email; tạo tài khoản nếu chưa có.
@@ -61,7 +68,12 @@ public class InternalUserController {
      * @throws ResponseStatusException khi cố cấp vai trò {@code ADMIN}
      */
     @PutMapping("/{id}/roles/{role}")
-    public ResponseEntity<Void> addRoleToUser(@PathVariable String id, @PathVariable String role) {
+    public ResponseEntity<Void> addRoleToUser(@PathVariable String id, @PathVariable String role,
+            @RequestHeader(name = "X-Internal-Token", required = false) String token) {
+        if (internalToken == null || internalToken.isBlank() || token == null || !MessageDigest.isEqual(
+                internalToken.getBytes(StandardCharsets.UTF_8), token.getBytes(StandardCharsets.UTF_8))) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "INTERNAL_TOKEN_REQUIRED");
+        }
         Role parsed;
         try {
             parsed = Role.valueOf(role.toUpperCase());

@@ -70,3 +70,7 @@ notification:
     group: ${NOTIFICATION_KAFKA_GROUP:notification-service}
     blog-topic: ${BLOG_NOTIFICATION_KAFKA_TOPIC:haloticket.blog.notification.v1}
     blog-group: ${BLOG_NOTIFICATION_KAFKA_GROUP:notification-service-blog}
+    interaction-topic: ${INTERACTION_NOTIFICATION_KAFKA_TOPIC:haloticket.interaction.notification.v1}
+    interaction-group: ${INTERACTION_NOTIFICATION_KAFKA_GROUP:notification-service-interaction}
+  aggregation:
+    window-minutes: ${NOTIFICATION_AGGREGATION_WINDOW_MINUTES:15}
