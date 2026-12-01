@@ -94,10 +94,17 @@ class EventApprovalService {
         this.objectMapper = objectMapper;
     }
 
-    /** Lấy sự kiện theo trạng thái duyệt (không phân biệt hoa thường, {@code ALL} hoặc null là tất cả), sắp mới nhất trước. */
+    /** Lấy sự kiện theo trạng thái duyệt (không phân biệt hoa thường, {@code ALL} hoặc null là tất cả bản đã gửi duyệt, bỏ qua {@code DRAFT}), sắp mới nhất trước. */
     List<EventResponse> getApprovalEvents(String status) {
-        List<Event> events = eventRepository.findAll().stream().filter(event -> event.getDraftDeletedAt() == null).toList();
-        if (status != null && !"ALL".equalsIgnoreCase(status.trim())) {
+        List<Event> events = eventRepository.findAll().stream()
+                .filter(event -> event.getDraftDeletedAt() == null)
+                .toList();
+        if (status == null || "ALL".equalsIgnoreCase(status.trim())) {
+            events = events.stream()
+                    .filter(e -> e.getEventApprovalStatus() != null
+                            && e.getEventApprovalStatus() != EventApprovalStatus.DRAFT)
+                    .collect(Collectors.toList());
+        } else {
             events = events.stream()
                     .filter(e -> e.getEventApprovalStatus() != null
                             && e.getEventApprovalStatus().name().equalsIgnoreCase(status.trim()))

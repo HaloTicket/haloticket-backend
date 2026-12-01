@@ -173,4 +173,17 @@ class EventApprovalReversalTest {
                 .isInstanceOfSatisfying(ResponseStatusException.class,
                         e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
     }
+
+    @Test
+    void getApprovalEventsAllExcludesUnsubmittedDrafts() {
+        Event draft = Event.builder().id("ev-draft").title(null).eventApprovalStatus(EventApprovalStatus.DRAFT).eventStatus(EventStatus.DRAFT).build();
+        Event pending = Event.builder().id("ev-pending").title("Sự kiện chờ").eventApprovalStatus(EventApprovalStatus.PENDING).eventStatus(EventStatus.PENDING).build();
+        Event approved = Event.builder().id("ev-approved").title("Sự kiện đã duyệt").eventApprovalStatus(EventApprovalStatus.APPROVED).eventStatus(EventStatus.LIVE).build();
+        when(eventRepository.findAll()).thenReturn(List.of(draft, pending, approved));
+
+        List<com.haloticket.event_service.event.dto.EventResponse> result = service.getApprovalEvents("ALL");
+
+        assertThat(result).extracting(com.haloticket.event_service.event.dto.EventResponse::getId)
+                .containsExactlyInAnyOrder("ev-pending", "ev-approved");
+    }
 }
