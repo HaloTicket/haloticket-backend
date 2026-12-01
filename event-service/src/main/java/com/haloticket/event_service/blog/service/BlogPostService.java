@@ -541,7 +541,9 @@ public class BlogPostService {
                 .collect(Collectors.toCollection(LinkedHashSet::new));
         if (requestedProfileId != null && !requestedProfileId.isBlank()) {
             String selected = requestedProfileId.trim();
-            if ((manageable.contains(selected) && (linked.isEmpty() || linked.contains(selected)))
+            if (Objects.equals(selected, currentProfileId)
+                    || (manageable.contains(selected)
+                    && (linked.isEmpty() || linked.contains(selected) || manageable.containsAll(linked)))
                     || (linked.size() == 1 && linked.contains(selected))) return selected;
             throw new BlogException(HttpStatus.UNPROCESSABLE_ENTITY, "BLOG_FIELD_INVALID", "invalid organizerProfileId");
         }

@@ -679,6 +679,78 @@ class BlogWorkflowAndIsolationTest {
     }
 
     @Test
+    void multiProfileOwnerCanSaveDraftAcrossOwnedProfilesWithoutFalse422WhileForeignEventRemainsBlocked() throws Exception {
+        EventOrganizer firstOrg = organizers.save(EventOrganizer.builder()
+                .userId("u-org-a")
+                .name("BTC Hoàng Hôn")
+                .build());
+        organizationMembers.save(OrganizerMember.builder().organizerId(firstOrg.getId())
+                .userId("u-org-a").role(OrganizerMemberRole.OWNER).build());
+        EventOrganizer secondOrg = organizers.save(EventOrganizer.builder()
+                .userId("u-org-a")
+                .name("BTC Bình Minh")
+                .build());
+        organizationMembers.save(OrganizerMember.builder().organizerId(secondOrg.getId())
+                .userId("u-org-a").role(OrganizerMemberRole.OWNER).build());
+        Event secondEvent = events.save(Event.builder()
+                .title("Sự kiện Bình Minh")
+                .eventStatus(EventStatus.LIVE)
+                .organizers(List.of(secondOrg))
+                .build());
+
+        EventOrganizer foreignOrg = organizers.save(EventOrganizer.builder()
+                .userId("u-org-other")
+                .name("BTC Ngoài Hệ Thống")
+                .build());
+        Event foreignEvent = events.save(Event.builder()
+                .title("Sự kiện Ngoài")
+                .eventStatus(EventStatus.LIVE)
+                .organizers(List.of(foreignOrg))
+                .build());
+        assignments.save(StaffAssignment.builder()
+                .event(foreignEvent)
+                .userId("u-org-a")
+                .role(StaffRole.ADMIN)
+                .status(StaffAssignmentStatus.ACTIVE)
+                .build());
+
+        JsonNode created = performJson(as(post("/api/organizer/blog/posts")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(Map.of(
+                        "title", "Bài đăng chéo hồ sơ",
+                        "excerpt", "Mô tả",
+                        "content", doc("Nội dung ban đầu"),
+                        "organizerProfileId", firstOrg.getId()
+                ))), "org-a"), 201);
+        String postId = created.at("/data/id").asText();
+        String revId = created.at("/data/latestRevision/id").asText();
+        long version = created.at("/data/latestRevision/version").asLong();
+
+        // Chủ sở hữu quản lý cả firstOrg và secondOrg -> lưu nháp gắn sự kiện của secondOrg phải thành công (200)
+        performJson(as(patch("/api/organizer/blog/posts/" + postId + "/draft")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(Map.of(
+                        "expectedRevisionId", revId,
+                        "expectedVersion", version,
+                        "title", "Bài đăng chéo hồ sơ đã cập nhật",
+                        "organizerProfileId", firstOrg.getId(),
+                        "relatedEventIds", List.of(secondEvent.getId())
+                ))), "org-a"), 200);
+
+        // Thành viên sự kiện ngoài (không quản lý foreignOrg) không được gán sự kiện ngoài vào hồ sơ firstOrg của mình
+        mvc.perform(as(post("/api/organizer/blog/posts")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(Map.of(
+                        "title", "Bài gán sai BTC",
+                        "content", doc("Nội dung"),
+                        "organizerProfileId", firstOrg.getId(),
+                        "relatedEventIds", List.of(foreignEvent.getId())
+                ))), "org-a"))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.data.code").value("BLOG_FIELD_INVALID"));
+    }
+
+    @Test
     void organizerCanCreateOrReuseTagButCustomerCannot() throws Exception {
         String path = "/api/organizer/blog/tags";
         String body = json.writeValueAsString(Map.of("name", "Nhạc Indie"));
