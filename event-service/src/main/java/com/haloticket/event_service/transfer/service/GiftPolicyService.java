@@ -18,6 +18,7 @@ public class GiftPolicyService {
     private final GiftPolicyRepository repository;
     private final EventAccessService access;
     private final TransferPolicySupport support;
+    private final PlatformTransferPolicyService platform;
 
     /**
      * Lấy chính sách tặng vé của sự kiện.
@@ -55,15 +56,19 @@ public class GiftPolicyService {
         if (ttl < 1 || ttl > 168) throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "INVALID_POLICY");
         GiftPolicy policy = existing != null ? existing : GiftPolicy.builder().eventId(eventId).build();
         Object before = existing != null ? GiftPolicyResponse.from(existing) : null;
+        boolean requireEkyc = request.requireEkyc() != null ? request.requireEkyc() : policy.isRequireEkyc();
+        int maxGiftCount = request.maxGiftCount() != null ? request.maxGiftCount() : policy.getMaxGiftCount();
+        boolean unchanged = existing != null && requireEkyc == existing.isRequireEkyc() && maxGiftCount == existing.getMaxGiftCount();
+        platform.requireGiftAllowed(request.enabled(), requireEkyc, maxGiftCount, unchanged);
         policy.setEnabled(request.enabled());
         policy.setOpensAt(request.opensAt());
         policy.setClosesAt(request.closesAt());
         policy.setInvitationTtlHours(ttl);
         policy.setTicketTypeScope(scope);
         policy.setAllowedTicketTypeIds(ids);
-        if (request.requireEkyc() != null) policy.setRequireEkyc(request.requireEkyc());
-        if (request.maxGiftCount() != null) policy.setMaxGiftCount(request.maxGiftCount());
-        GiftPolicy saved = repository.save(policy);
+        policy.setRequireEkyc(requireEkyc);
+        policy.setMaxGiftCount(maxGiftCount);
+        GiftPolicy saved = repository.saveAndFlush(policy);
         support.record(eventId, "GIFT", actor, before, GiftPolicyResponse.from(saved), saved.getVersion());
         return GiftPolicyResponse.from(saved);
     }

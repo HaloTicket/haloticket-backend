@@ -25,6 +25,7 @@ class GiftPolicyServiceTest {
     @Mock GiftPolicyRepository repository;
     @Mock EventAccessService access;
     @Mock TransferPolicySupport support;
+    @Mock PlatformTransferPolicyService platform;
     @InjectMocks GiftPolicyService service;
 
     private GiftPolicy savedPolicy(String eventId) {
@@ -38,7 +39,7 @@ class GiftPolicyServiceTest {
         when(access.requireWrite("e1", "Bearer token")).thenReturn("user-1");
         when(repository.findByEventId("e1")).thenReturn(Optional.empty());
         GiftPolicy saved = savedPolicy("e1");
-        when(repository.save(any())).thenReturn(saved);
+        when(repository.saveAndFlush(any())).thenReturn(saved);
         var req = new GiftPolicyRequest(true, null, null, 24, "ALL", Set.of(), null);
         GiftPolicyResponse res = service.upsert("e1", req, "Bearer token");
         assertThat(res.enabled()).isTrue();
@@ -53,6 +54,19 @@ class GiftPolicyServiceTest {
         assertThatThrownBy(() -> service.upsert("e1", req, "Bearer token"))
                 .isInstanceOf(ResponseStatusException.class)
                 .satisfies(e -> assertThat(((ResponseStatusException) e).getStatusCode().value()).isEqualTo(422));
+    }
+
+    @Test void refusesAnOrganizerPolicyOutsidePlatformLimitsBeforeSaving() {
+        when(access.requireWrite("e1", "Bearer token")).thenReturn("user-1");
+        when(repository.findByEventId("e1")).thenReturn(Optional.empty());
+        doThrow(new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "PLATFORM_GIFT_POLICY_VIOLATION"))
+                .when(platform).requireGiftAllowed(eq(true), anyBoolean(), anyInt(), anyBoolean());
+        var req = new GiftPolicyRequest(true, null, null, 24, "ALL", Set.of(), null);
+
+        assertThatThrownBy(() -> service.upsert("e1", req, "Bearer token"))
+                .isInstanceOf(ResponseStatusException.class).hasMessageContaining("PLATFORM_GIFT_POLICY_VIOLATION");
+        verify(repository, never()).saveAndFlush(any());
+        verify(support, never()).record(any(), any(), any(), any(), any(), anyLong());
     }
 
     @Test void ttlOver168Rejects422() {
@@ -80,7 +94,7 @@ class GiftPolicyServiceTest {
     @Test void omittedControlsUseDefaultsAndPreserveExistingValues() {
         when(access.requireWrite("e1", "Bearer token")).thenReturn("user-1");
         when(repository.findByEventId("e1")).thenReturn(Optional.empty());
-        when(repository.save(any())).thenAnswer(invocation -> {
+        when(repository.saveAndFlush(any())).thenAnswer(invocation -> {
             GiftPolicy policy = invocation.getArgument(0);
             policy.setVersion(0L);
             return policy;
@@ -101,7 +115,7 @@ class GiftPolicyServiceTest {
     @Test void savesExplicitControlsIncludingUnlimitedAndIncludesThemInPolicyEvent() {
         when(access.requireWrite("e1", "Bearer token")).thenReturn("user-1");
         when(repository.findByEventId("e1")).thenReturn(Optional.of(savedPolicy("e1")));
-        when(repository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        when(repository.saveAndFlush(any())).thenAnswer(invocation -> invocation.getArgument(0));
         for (int count : new int[]{0, 100}) {
             var request = new GiftPolicyRequest(true, null, null, 24, "ALL", Set.of(), 0L, count != 0, count);
             var response = service.upsert("e1", request, "Bearer token");

@@ -6,6 +6,7 @@ import java.time.Instant;
 import java.util.*;
 /** Repository lưu saga điều phối chuyển nhượng vé của chợ vé. */
 public interface MarketplaceSagaRepository extends JpaRepository<MarketplaceSaga,String> {
+    List<MarketplaceSaga> findByTypeAndLastError(String type, String lastError);
     /**
      * Lấy saga theo mã kèm khóa ghi bi quan để chặn xử lý đồng thời.
      *

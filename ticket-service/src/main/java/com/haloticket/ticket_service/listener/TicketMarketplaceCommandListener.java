@@ -142,9 +142,10 @@ public class TicketMarketplaceCommandListener {
                 if ("RESALE".equals(purpose)) {
                     ticket.setPurchasePrice(root.hasNonNull("purchasePrice") ? root.get("purchasePrice").decimalValue() : ticket.getOriginalPrice());
                     ticket.setAcquisitionType(root.path("acquisitionType").asText("RESALE"));
-                    ticket.setBookingId(root.path("purchaseReference").asText(ticket.getBookingId()));
+                    ticket.setTransferPurchaseReference(text(root, "purchaseReference"));
                 } else {
                     ticket.setAcquisitionType("GIFT");
+                    ticket.setTransferPurchaseReference(null);
                     ticket.setGiftTransferCount(Math.addExact(ticket.getGiftTransferCount(), 1));
                 }
                 ticketRepository.save(ticket);

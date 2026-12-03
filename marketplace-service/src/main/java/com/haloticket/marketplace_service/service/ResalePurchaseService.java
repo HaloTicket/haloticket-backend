@@ -23,6 +23,9 @@ import java.util.*;
 @Service
 @RequiredArgsConstructor
 public class ResalePurchaseService {
+    private static final Set<MarketplaceTransactionStatus> PAID_STATUSES = EnumSet.of(
+            MarketplaceTransactionStatus.TRANSFERRING, MarketplaceTransactionStatus.COMPLETED,
+            MarketplaceTransactionStatus.REFUND_PENDING, MarketplaceTransactionStatus.REFUNDED);
     private final MarketplaceTransactionRepository transactions;
     private final MarketplaceSagaRepository sagas;
     private final TicketTransferRepository transfers;
@@ -77,8 +80,8 @@ public class ResalePurchaseService {
 
     /**
      * Xử lý thanh toán thành công: kiểm tra số tiền khớp, tạo saga {@code RESALE_PURCHASE} và lượt chuyển nhượng,
-     * chuyển giao dịch sang {@code TRANSFERRING} rồi đưa lệnh chuyển quyền sở hữu vào outbox. Bỏ qua nếu giao dịch không tồn tại
-     * hoặc đã được xử lý.
+     * chuyển giao dịch sang {@code TRANSFERRING} rồi đưa lệnh chuyển quyền sở hữu vào outbox. Khi đã nhận thanh toán,
+     * chỉ bỏ qua callback lặp lại có đúng mã thanh toán và số tiền, kể cả khi giao dịch đang hoặc đã hoàn tiền.
      *
      * @param transactionId mã giao dịch (tương ứng {@code bookingId} của thanh toán)
      * @param paymentId mã thanh toán
@@ -88,10 +91,15 @@ public class ResalePurchaseService {
     @Transactional
     public void handlePaymentCompleted(String transactionId, String paymentId, BigDecimal paidAmount) {
         MarketplaceTransaction transaction = transactions.findById(transactionId).orElse(null);
-        if (transaction == null || transaction.getStatus() == MarketplaceTransactionStatus.TRANSFERRING
-                || transaction.getStatus() == MarketplaceTransactionStatus.COMPLETED) return;
+        if (transaction == null) return;
+        if (paymentId == null || paymentId.isBlank() || paidAmount == null
+                || paidAmount.compareTo(transaction.getAmount()) != 0) {
+            throw new IllegalStateException("Payment does not match payable resale transaction");
+        }
+        boolean samePayment = paymentId.equals(transaction.getPaymentId());
+        if (samePayment && PAID_STATUSES.contains(transaction.getStatus())) return;
         if (transaction.getStatus() != MarketplaceTransactionStatus.PAYMENT_PROCESSING
-                || paidAmount == null || paidAmount.compareTo(transaction.getAmount()) != 0) {
+                || (transaction.getPaymentId() != null && !samePayment)) {
             throw new IllegalStateException("Payment does not match payable resale transaction");
         }
         TicketListing listing = transaction.getTicketListing();
