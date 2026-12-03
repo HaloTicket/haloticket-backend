@@ -69,7 +69,7 @@ class SagaNotificationListenerTest {
         assertThat(html).contains("&#123;&#123;ticketRows&#125;&#125;");
         assertThat(html).doesNotContain("<script>", "http://localhost:5173/my-tickets");
         verify(notificationService).markAsSent("notification-1");
-        // the bell entry is typed and readable, and names the order
+        // mục trong chuông thông báo có đầy đủ loại, dễ đọc và nêu rõ mã đơn hàng
         verify(notificationService).processEvent(any(), eq("TICKETS_ISSUED"), eq("Vé của bạn đã sẵn sàng"),
                 org.mockito.ArgumentMatchers.contains("HT-123"));
     }
@@ -94,7 +94,7 @@ class SagaNotificationListenerTest {
         jakarta.mail.internet.MimeMessage message = new jakarta.mail.internet.MimeMessage((jakarta.mail.Session) null);
         when(mailSender.createMimeMessage()).thenReturn(message);
         ReflectionTestUtils.setField(listener, "fromAddress", "no-reply@haloticket.local");
-        // a payload from an old event-service still carries generatedPassword: it must not reach the mail
+        // payload từ event-service cũ vẫn có thể kèm generatedPassword: tuyệt đối không được đưa vào email
         listener.onEventMemberInvitation("""
                 {"eventId":"evt-1","eventTitle":"Show <a href=\\"https://evil.example\\">x</a>","email":"invitee@example.com",
                 "name":"Lan <b>","role":"MANAGER","isNewUser":true,"generatedPassword":"Hunter2-secret!"}

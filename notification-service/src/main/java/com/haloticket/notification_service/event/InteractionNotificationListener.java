@@ -136,7 +136,7 @@ public class InteractionNotificationListener {
                 message = "Ban tổ chức vừa phản hồi đánh giá của bạn về sự kiện \"" + safeEventTitle + "\".";
             }
             case "EVENT_QUESTION_REPLIED" -> {
-                // Only reached when official == "true"
+                // Chỉ đi vào nhánh này khi official == "true"
                 title = "Ban tổ chức đã trả lời câu hỏi";
                 message = "Ban tổ chức vừa trả lời câu hỏi của bạn tại sự kiện \"" + safeEventTitle + "\".";
             }

@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <style>
+    body { margin: 0; padding: 0; background-color: #f3f4f6; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; -webkit-font-smoothing: antialiased; color: #1f2937; }
+    .container { max-width: 600px; margin: 36px auto; background-color: #ffffff; border-radius: 16px; overflow: hidden; border: 1px solid #e5e7eb; box-shadow: 0 10px 25px -5px rgba(15, 23, 42, 0.08); }
+    .header { background: linear-gradient(135deg, #2563eb, #1d4ed8); padding: 32px 28px; color: #ffffff; }
+    .brand { margin: 0; font-size: 22px; font-weight: 800; letter-spacing: -0.3px; }
+    .badge { display: inline-block; margin-top: 10px; padding: 4px 12px; border-radius: 9999px; background-color: rgba(255, 255, 255, 0.18); font-size: 12px; font-weight: 700; letter-spacing: 0.2px; color: #ffffff; }
+    .content { padding: 32px 28px; }
+    .greeting { margin: 0 0 14px; font-size: 16px; font-weight: 600; color: #111827; }
+    .title { margin: 0 0 16px; font-size: 20px; font-weight: 700; line-height: 1.35; color: #0f172a; }
+    .message-box { background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 20px; font-size: 15px; line-height: 1.65; color: #334155; white-space: pre-line; word-break: break-word; }
+    .cta-container { text-align: center; margin-top: 28px; }
+    .cta-btn { display: inline-block; background-color: #2563eb; color: #ffffff; text-decoration: none; padding: 12px 28px; border-radius: 9999px; font-weight: 700; font-size: 14px; }
+    .footer { background-color: #f8fafc; border-top: 1px solid #e5e7eb; padding: 20px 28px; text-align: center; color: #64748b; font-size: 12px; line-height: 1.6; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <h1 class="brand">HaloTicket</h1>
+      <span class="badge">{{priorityLabel}}</span>
+    </div>
+    <div class="content">
+      <p class="greeting">Xin chào {{fullName}},</p>
+      <h2 class="title">{{title}}</h2>
+      <div class="message-box">{{message}}</div>
+      <div class="cta-container">
+        <a href="{{notificationsUrl}}" class="cta-btn">Xem thông báo trên HaloTicket</a>
+      </div>
+    </div>
+    <div class="footer">
+      <p style="margin:0 0 4px;">Email này được gửi từ hệ thống thông báo chính thức của HaloTicket.</p>
+      <p style="margin:0;">&copy; 2026 HaloTicket. Mọi bản quyền được bảo lưu.</p>
+    </div>
+  </div>
+</body>
+</html>

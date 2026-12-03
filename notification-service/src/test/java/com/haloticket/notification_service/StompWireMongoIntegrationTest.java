@@ -147,13 +147,13 @@ class StompWireMongoIntegrationTest {
         });
 
         try {
-            // 1. Unauthenticated CONNECT (missing Authorization header) must fail on wire
+            // 1. Kết nối CONNECT chưa xác thực (thiếu header Authorization) phải thất bại trên kết nối STOMP
             assertThatThrownBy(() -> stompClient
                     .connectAsync(wsUrl, new WebSocketHttpHeaders(), new StompHeaders(), new StompSessionHandlerAdapter() {})
                     .get(5, TimeUnit.SECONDS))
                     .isInstanceOf(Exception.class);
 
-            // 2. Unauthorized SUBSCRIBE to another user's topic must trigger STOMP ERROR frame
+            // 2. SUBSCRIBE trái phép vào topic của người dùng khác phải trả về khung lỗi STOMP ERROR
             CompletableFuture<String> authzError = new CompletableFuture<>();
             StompHeaders badSubConnectHeaders = new StompHeaders();
             badSubConnectHeaders.add("Authorization", "Bearer alice-token");
@@ -189,12 +189,12 @@ class StompWireMongoIntegrationTest {
 
                 @Override
                 public void handleFrame(StompHeaders headers, Object payload) {
-                    // Should never receive a frame
+                    // Không được phép nhận bất kỳ khung dữ liệu nào
                 }
             });
             assertThat(authzError.get(5, TimeUnit.SECONDS)).isNotBlank();
 
-            // 2b. Unauthorized SUBSCRIBE to another user's staff topic must also trigger STOMP ERROR frame
+            // 2b. SUBSCRIBE trái phép vào topic nhân sự của người dùng khác cũng phải trả về STOMP ERROR
             CompletableFuture<String> staffAuthzError = new CompletableFuture<>();
             StompSession unauthorizedStaffSession = stompClient.connectAsync(
                     wsUrl,
@@ -228,12 +228,12 @@ class StompWireMongoIntegrationTest {
 
                 @Override
                 public void handleFrame(StompHeaders headers, Object payload) {
-                    // Should never receive a frame
+                    // Không được phép nhận bất kỳ khung dữ liệu nào
                 }
             });
             assertThat(staffAuthzError.get(5, TimeUnit.SECONDS)).isNotBlank();
 
-            // 3. Valid JWT CONNECT + SUBSCRIBE to verified alias user & staff topics
+            // 3. CONNECT bằng JWT hợp lệ và SUBSCRIBE vào các topic người dùng & nhân sự theo bí danh đã xác thực
             BlockingQueue<String> userFrames = new LinkedBlockingQueue<>();
             BlockingQueue<String> staffFrames = new LinkedBlockingQueue<>();
             CompletableFuture<Throwable> sessionError = new CompletableFuture<>();
@@ -283,10 +283,10 @@ class StompWireMongoIntegrationTest {
                 }
             });
 
-            // Small pause to ensure SimpleBroker has registered the subscriptions before broadcast
+            // Chờ ngắn để SimpleBroker hoàn tất đăng ký subscription trước khi phát thông báo
             Thread.sleep(150);
 
-            // STAFF operational notification (REVIEW_CREATED) must route to /topic/staff-notifications/u-alice only
+            // Thông báo vận hành STAFF (REVIEW_CREATED) chỉ được định tuyến tới /topic/staff-notifications/u-alice
             interactionListener.onInteractionNotification(new ConsumerRecord<>(
                     "haloticket.interaction.notification.v1", 0, 1L, "rev-1", """
                     {"notificationEventId":"REVIEW_CREATED:rev-1:u-alice","eventType":"REVIEW_CREATED",
@@ -321,7 +321,7 @@ class StompWireMongoIntegrationTest {
             assertThat(frame2.path("aggregatedCount").asInt()).isEqualTo(2);
             assertThat(frame2.path("title").asText()).contains("2");
 
-            // Replay of rev-2 must not emit another STOMP frame
+            // Phát lại rev-2 không được tạo thêm khung STOMP nào nữa
             interactionListener.onInteractionNotification(new ConsumerRecord<>(
                     "haloticket.interaction.notification.v1", 0, 2L, "rev-2", """
                     {"notificationEventId":"REVIEW_CREATED:rev-2:u-alice","eventType":"REVIEW_CREATED",
@@ -330,7 +330,7 @@ class StompWireMongoIntegrationTest {
                     """));
             assertThat(staffFrames.poll(300, TimeUnit.MILLISECONDS)).isNull();
 
-            // PUBLIC notification (FOLLOWED_POST_PUBLISHED) must route to /topic/user-notifications/u-alice only
+            // Thông báo PUBLIC (FOLLOWED_POST_PUBLISHED) chỉ được định tuyến tới /topic/user-notifications/u-alice
             interactionListener.onInteractionNotification(new ConsumerRecord<>(
                     "haloticket.interaction.notification.v1", 0, 3L, "post-1", """
                     {"notificationEventId":"FOLLOWED_POST_PUBLISHED:post-1:u-alice","eventType":"FOLLOWED_POST_PUBLISHED",

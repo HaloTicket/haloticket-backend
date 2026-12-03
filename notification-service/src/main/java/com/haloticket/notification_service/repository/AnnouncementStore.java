@@ -118,6 +118,27 @@ public class AnnouncementStore {
                 Update.update("deliveredAt", Instant.now()), AnnouncementRecipient.class);
     }
 
+    /** Đánh dấu đã gửi email thành công cho người nhận (chỉ ghi nếu chưa có trạng thái email). */
+    public void markEmailSent(AnnouncementRecipient recipient) {
+        mongo.updateFirst(Query.query(Criteria.where("id").is(recipient.id()).and("emailStatus").is(null)),
+                Update.update("emailSentAt", Instant.now()).set("emailStatus", AnnouncementRecipient.EMAIL_SENT),
+                AnnouncementRecipient.class);
+    }
+
+    /** Đánh dấu gửi email thất bại cho người nhận để không gửi lặp lại khi phục hồi lease. */
+    public void markEmailFailed(AnnouncementRecipient recipient) {
+        mongo.updateFirst(Query.query(Criteria.where("id").is(recipient.id()).and("emailStatus").is(null)),
+                Update.update("emailStatus", AnnouncementRecipient.EMAIL_FAILED),
+                AnnouncementRecipient.class);
+    }
+
+    /** Đếm số người nhận trong snapshot hiện tại theo trạng thái gửi email. */
+    public long countEmailStatus(String announcementId, String snapshotId, String emailStatus) {
+        if (snapshotId == null) return 0;
+        return mongo.count(snapshot(announcementId, snapshotId)
+                .addCriteria(Criteria.where("emailStatus").is(emailStatus)), AnnouncementRecipient.class);
+    }
+
     public long countStoredNotifications(String id) {
         return mongo.count(Query.query(Criteria.where("eventId").type(2)
                 .regex("^" + Pattern.quote("announcement:" + id + ":"))), Notification.class);

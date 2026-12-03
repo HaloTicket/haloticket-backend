@@ -342,7 +342,7 @@ public class NotificationUpdates {
                 if (existing != null) {
                     return new AggregateResult(existing, false);
                 }
-                // Concurrent insert won the activeGroup slot; retry to aggregate into it.
+                // Một lệnh chèn song song đã giữ vị trí activeGroup; thử lại để gộp vào bản ghi đó.
             }
         }
 

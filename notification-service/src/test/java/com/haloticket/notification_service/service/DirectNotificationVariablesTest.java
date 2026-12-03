@@ -28,7 +28,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-/** The extra data of a direct notification (event id, link, flagged fields) reaches the stored notification, and only as a JSON object. */
+/** Dữ liệu bổ sung của thông báo trực tiếp (eventId, link, flaggedFields) được lưu đầy đủ và chỉ chấp nhận dạng JSON object. */
 @ExtendWith(MockitoExtension.class)
 class DirectNotificationVariablesTest {
     @Mock NotificationRepository repository;

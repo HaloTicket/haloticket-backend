@@ -38,7 +38,7 @@ public class AnnouncementScanClient {
                 return scan;
             }
         } catch (RestClientException | IllegalArgumentException ignored) {
-            // Scanning is advisory. The admin can still review the original content.
+            // Kết quả quét chỉ mang tính tham khảo; quản trị viên vẫn xem và duyệt nội dung gốc.
         }
         return AnnouncementScan.unavailable();
     }
