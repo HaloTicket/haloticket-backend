@@ -17,9 +17,13 @@ import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 import com.haloticket.user_service.service.KeycloakAuthPort;
+import com.haloticket.user_service.service.AuthApplicationService.AuthException;
 
 import java.net.URI;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -175,10 +179,20 @@ public class UserServiceImpl implements UserService {
             user.setRoles(new HashSet<>());
         }
         if (rolesFromJwt != null && !rolesFromJwt.isEmpty()) {
-            user.getRoles().addAll(rolesFromJwt);
+            // Once managed locally, an older token cannot restore an Admin role that was revoked.
+            for (Role role : rolesFromJwt) {
+                if (role != Role.ADMIN || user.getAdminSetupRequired() == null) user.getRoles().add(role);
+            }
         }
 
-        user.setLastLoginAt(LocalDateTime.now());
+        Object authenticationTime = jwt.getClaim("auth_time");
+        Instant authenticatedAt = authenticationTime instanceof Number epochSeconds
+                ? Instant.ofEpochSecond(epochSeconds.longValue())
+                : authenticationTime instanceof Instant instant ? instant : null;
+        if (authenticatedAt != null) {
+            var loginAt = LocalDateTime.ofInstant(authenticatedAt, ZoneOffset.UTC);
+            if (user.getLastLoginAt() == null || loginAt.isAfter(user.getLastLoginAt())) user.setLastLoginAt(loginAt);
+        }
         if (user.getStatus() == null) {
             user.setStatus(UserStatus.ACTIVE);
         }
@@ -207,6 +221,10 @@ public class UserServiceImpl implements UserService {
         }
         User user = userRepository.findByKeycloakId(keycloakId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "User not found"));
+        if (user.getRoles() != null && user.getRoles().contains(Role.ADMIN)
+                && !java.util.Objects.equals(user.getPhoneNumber(), request.getPhoneNumber())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "ADMIN_PHONE_VERIFICATION_REQUIRED");
+        }
         user.setFullName(request.getFullName());
         user.setPhoneNumber(request.getPhoneNumber());
         user.setGender(request.getGender());
@@ -223,19 +241,24 @@ public class UserServiceImpl implements UserService {
      * @throws ResponseStatusException HTTP 400 khi token thiếu sub hoặc mật khẩu hiện tại sai, HTTP 404 khi không có người dùng
      */
     @Override
-    public void changePassword(Jwt jwt, String currentPassword, String newPassword) {
+    public void changePassword(Jwt jwt, String currentPassword, String newPassword, String otp) {
         String keycloakId = jwt == null ? null : jwt.getSubject();
         if (isBlank(keycloakId)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Authenticated token must contain subject");
         }
         User user = userRepository.findByKeycloakId(keycloakId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "User not found"));
+        if (isBlank(currentPassword) || isBlank(newPassword) || (otp != null && !otp.matches("[0-9]{6,8}"))) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "INVALID_PASSWORD_UPDATE");
+        }
         
         try {
-            // Xác minh mật khẩu hiện tại bằng cách thử đăng nhập
-            keycloakAuthPort.login(user.getEmail(), currentPassword);
-        } catch (Exception e) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Mật khẩu hiện tại không đúng");
+            keycloakAuthPort.verifyCurrentPassword(keycloakId, user.getEmail(), currentPassword, otp);
+        } catch (AuthException e) {
+            if ("INVALID_CREDENTIALS".equals(e.code())) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "INVALID_CURRENT_PASSWORD_OR_OTP");
+            }
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "KEYCLOAK_UNAVAILABLE", e);
         }
         
         // Đặt mật khẩu mới trên Keycloak
@@ -329,12 +352,15 @@ public class UserServiceImpl implements UserService {
      * @param status trạng thái tài khoản
      * @param ekycStatus trạng thái eKYC
      * @param role vai trò
+     * @param fromDate ngày tham gia sớm nhất
+     * @param toDate ngày tham gia muộn nhất
      * @param pageable thông tin phân trang và sắp xếp
      * @return một trang phần tử danh sách quản trị
      */
     @Override
     @Transactional(readOnly = true)
-    public Page<AdminUserListItem> getAdminUsers(String query, String status, String ekycStatus, String role, Pageable pageable) {
+    public Page<AdminUserListItem> getAdminUsers(String query, String status, String ekycStatus, String role,
+                                                 LocalDate fromDate, LocalDate toDate, Pageable pageable) {
         Specification<User> spec = (root, cq, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
             if (query != null && !query.isBlank()) {
@@ -365,6 +391,12 @@ public class UserServiceImpl implements UserService {
                     predicates.add(cb.equal(roleJoin, roleEnum));
                     cq.distinct(true);
                 } catch (IllegalArgumentException ignored) {}
+            }
+            if (fromDate != null) {
+                predicates.add(cb.greaterThanOrEqualTo(root.get("createdAt"), fromDate.atStartOfDay()));
+            }
+            if (toDate != null && toDate.isBefore(LocalDate.MAX)) {
+                predicates.add(cb.lessThan(root.get("createdAt"), toDate.plusDays(1).atStartOfDay()));
             }
             return cb.and(predicates.toArray(new Predicate[0]));
         };
@@ -458,6 +490,7 @@ public class UserServiceImpl implements UserService {
     /** Chuyển thực thể {@code User} sang {@code UserResponse} cho các thao tác tạo, tra cứu và đồng bộ. */
     private UserResponse toResponse(User user) {
         return UserResponse.builder()
+                .lastLoginAt(user.getLastLoginAt() == null ? null : user.getLastLoginAt().atOffset(ZoneOffset.UTC))
                 .id(user.getId())
                 .keycloakId(user.getKeycloakId())
                 .email(user.getEmail())

@@ -70,6 +70,26 @@ class AdminAnnouncementControllerTest {
     }
 
     @Test
+    void adminCanSubmitAndPollAnnouncementWithEmailEnabled() throws Exception {
+        signIn("ROLE_ADMIN");
+        when(announcements.enqueue(eq("actor-1"), argThat(req -> req != null && req.emailEnabled())))
+                .thenReturn(new AnnouncementResponse("job-mail", Status.QUEUED, 0, 0, null, true, 0L, 0L));
+        when(announcements.get("job-mail"))
+                .thenReturn(new AnnouncementResponse("job-mail", Status.COMPLETED, 3, 3, null, true, 2L, 1L));
+
+        String withEmail = REQUEST.replace("\"audience\":{\"kind\":\"ALL\"}",
+                "\"audience\":{\"kind\":\"ALL\"},\"sendEmail\":true");
+        mvc.perform(post(URL).contentType(MediaType.APPLICATION_JSON).content(withEmail))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.id").value("job-mail"))
+                .andExpect(jsonPath("$.sendEmail").value(true));
+        mvc.perform(get(URL + "/job-mail")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.sendEmail").value(true))
+                .andExpect(jsonPath("$.emailDeliveredCount").value(2))
+                .andExpect(jsonPath("$.emailFailedCount").value(1));
+    }
+
+    @Test
     void invalidEnumReturnsBadRequest() throws Exception {
         signIn("ROLE_ADMIN");
         mvc.perform(post(URL).contentType(MediaType.APPLICATION_JSON).content(REQUEST.replace("NORMAL", "INVALID")))

@@ -58,11 +58,15 @@ public class SecurityConfig {
                 .requestMatchers(HttpMethod.GET, "/api/internal/tickets/*/transfer-snapshot").permitAll()
                 .requestMatchers(HttpMethod.GET, "/api/internal/tickets/events/*/notification-owners").permitAll()
                 .requestMatchers(HttpMethod.GET, "/api/internal/tickets/attendance/**").permitAll()
+                .requestMatchers(HttpMethod.GET, "/api/internal/tickets/admin-reports/**").permitAll()
                 // Token dịch vụ được kiểm tra ngay trong controller trước khi truy cập DB.
                 .requestMatchers(HttpMethod.POST, "/api/internal/tickets/stock-reservations", "/api/internal/tickets/stock-reservations/*/release").permitAll()
                 // Tương tự cho việc mở lại giữ chỗ (thanh toán muộn) và các lần đọc đối soát (trang admin qua booking-service).
                 .requestMatchers(HttpMethod.POST, "/api/internal/tickets/stock-reservations/*/reopen", "/api/internal/tickets/issued-counts").permitAll()
-                .requestMatchers(HttpMethod.GET, "/api/internal/tickets/stock-reconciliation").permitAll()
+                .requestMatchers(HttpMethod.GET, "/api/internal/tickets/stock-reconciliation",
+                        "/api/internal/tickets/stock-reconciliation/*").permitAll()
+                .requestMatchers(HttpMethod.POST, "/api/internal/tickets/stock-reconciliation/*/fix",
+                        "/api/internal/tickets/stock-reconciliation/*/fix-confirmed").permitAll()
                 .requestMatchers("/api/tickets/types/**", "/api/tickets/seat-layouts/**", "/api/tickets/seat-status").permitAll()
                 .anyRequest().authenticated())
                 .oauth2ResourceServer(oauth -> oauth.jwt(jwt -> jwt.decoder(jwtDecoder()))).build();

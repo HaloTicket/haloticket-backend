@@ -1,15 +1,14 @@
 """Đánh giá nội dung thông báo nội bộ bằng bộ luật kiểm duyệt hiện có."""
-from hmac import compare_digest
 from typing import Annotated
 
-from fastapi import APIRouter, Header, HTTPException
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel, StringConstraints
 
-from app.core.config import settings
+from app.core.security import require_internal_scan_token
 from app.services.risk.engine import combine
 from app.services.risk.rules import evaluate, load_rules
 
-router = APIRouter(include_in_schema=False)
+router = APIRouter(include_in_schema=False, dependencies=[Depends(require_internal_scan_token)])
 
 
 class NotificationContent(BaseModel):
@@ -18,16 +17,7 @@ class NotificationContent(BaseModel):
 
 
 @router.post("/internal/notification-content-scan")
-def scan_notification(
-    body: NotificationContent,
-    internal_token: Annotated[str, Header(alias="X-Internal-Token")] = "",
-):
-    configured = settings.authz_event_scope_internal_token
-    if not configured.strip():
-        raise HTTPException(status_code=503, detail="INTERNAL_SCAN_NOT_CONFIGURED")
-    if not compare_digest(configured.encode(), internal_token.encode()):
-        raise HTTPException(status_code=403, detail="FORBIDDEN")
-
+def scan_notification(body: NotificationContent):
     ruleset = load_rules()
     if ruleset is None:
         return {"status": "UNAVAILABLE"}

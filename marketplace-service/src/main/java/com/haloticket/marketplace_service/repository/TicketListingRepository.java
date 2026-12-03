@@ -10,7 +10,8 @@ import java.util.Optional;
 import java.util.List;
 import com.haloticket.marketplace_service.dto.ResaleEventSummary;
 /** Repository tin đăng bán lại vé. */
-public interface TicketListingRepository extends JpaRepository<TicketListing,String> {
+public interface TicketListingRepository extends JpaRepository<TicketListing,String>,
+        org.springframework.data.jpa.repository.JpaSpecificationExecutor<TicketListing> {
     /**
      * Lấy tin theo mã kèm khóa ghi bi quan để chặn thay đổi đồng thời (giữ chỗ, hủy, mua).
      *

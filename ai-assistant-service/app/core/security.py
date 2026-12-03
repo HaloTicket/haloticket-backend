@@ -7,10 +7,11 @@ Các route chatbot công khai (`/api/customer/**`) không dùng các dependency 
 """
 import logging
 from functools import lru_cache
-from typing import Callable, Optional, Sequence, Union
+from hmac import compare_digest
+from typing import Annotated, Callable, Optional, Sequence, Union
 
 import jwt
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, Header, HTTPException, Request
 from jwt import PyJWKClient
 
 from app.core.config import settings
@@ -18,6 +19,14 @@ from app.core.config import settings
 log = logging.getLogger("ai.auth")
 
 ADMIN_ROLES = frozenset({"ADMIN", "ROLE_ADMIN"})
+
+
+def require_internal_scan_token(internal_token: Annotated[str, Header(alias="X-Internal-Token")] = "") -> None:
+    configured = settings.authz_event_scope_internal_token
+    if not configured.strip():
+        raise HTTPException(status_code=503, detail="INTERNAL_SCAN_NOT_CONFIGURED")
+    if not compare_digest(configured.encode(), internal_token.encode()):
+        raise HTTPException(status_code=403, detail="FORBIDDEN")
 
 
 class TokenVerifier:

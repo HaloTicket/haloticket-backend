@@ -156,4 +156,31 @@ public interface BookingRepository extends JpaRepository<Booking, String> {
                      @Param("search") String search,
                      @Param("showtimeId") String showtimeId,
                      Pageable pageable);
+
+       /** Toàn bộ đơn hàng theo thời gian đặt đơn trong khoảng [from, to) cho báo cáo quản trị. */
+       @org.springframework.data.jpa.repository.EntityGraph(attributePaths = "items")
+       @Query("SELECT b FROM Booking b WHERE b.createdAt >= :from AND b.createdAt < :to ORDER BY b.createdAt DESC, b.id ASC")
+       List<Booking> findAllForAdminReport(@Param("from") LocalDateTime from,
+                                           @Param("to") LocalDateTime to,
+                                           Pageable pageable);
+
+       /** Dòng vé bán thành công trong khoảng [from, to) để thống kê bán vé theo ngày và hạng vé. */
+       interface PaidItemFact {
+              String getBookingId();
+              String getEventId();
+              String getTicketTypeId();
+              Integer getQuantity();
+              Double getUnitPrice();
+              LocalDateTime getPaidAt();
+       }
+
+       @Query("SELECT b.id AS bookingId, b.eventId AS eventId, i.ticketTypeId AS ticketTypeId, " +
+              "i.quantity AS quantity, i.unitPrice AS unitPrice, COALESCE(b.updatedAt, b.createdAt) AS paidAt " +
+              "FROM Booking b JOIN b.items i WHERE b.status IN :statuses " +
+              "AND COALESCE(b.updatedAt, b.createdAt) >= :from AND COALESCE(b.updatedAt, b.createdAt) < :to " +
+              "ORDER BY COALESCE(b.updatedAt, b.createdAt) ASC, b.id ASC")
+       List<PaidItemFact> findPaidItemsInRange(@Param("from") LocalDateTime from,
+                                               @Param("to") LocalDateTime to,
+                                               @Param("statuses") Collection<BookingStatus> statuses,
+                                               Pageable pageable);
 }

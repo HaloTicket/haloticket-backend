@@ -83,13 +83,23 @@ public class BlogNotificationOutboxService {
             case SUBMITTED -> enqueueSubmitted(event);
             case APPROVED -> enqueueApproved(event);
             case REJECTED -> enqueueRejected(event);
+            case CHANGES_REQUESTED -> enqueueChangesRequested(event);
             case UNPUBLISHED -> enqueueUnpublished(event);
             case RESTORED -> enqueueRestored(event);
             case PUBLISHED -> enqueuePublished(event);
+            case RISK_HIGH -> enqueueHighRisk(event);
             default -> {
                 // WITHDRAWN, FEATURED_CHANGED, TAXONOMY_CHANGED không gửi thông báo
             }
         }
+    }
+
+    private void enqueueHighRisk(BlogDomainEvent event) {
+        BlogPost post = posts.findById(event.postId()).orElse(null);
+        BlogRevision revision = revisions.findById(event.revisionId()).orElse(null);
+        if (post == null || revision == null || !post.getId().equals(revision.getPostId())) return;
+        saveOutbox("blog:RISK_HIGH:" + revision.getId(), post.getId(), "BLOG_RISK_HIGH", ADMIN_RECIPIENT, post, revision,
+                null, null, "/admin/blog/moderation/" + revision.getId(), null, null, null);
     }
 
     private void enqueueSubmitted(BlogDomainEvent event) {
@@ -175,6 +185,19 @@ public class BlogNotificationOutboxService {
         String deepLink = "/organizer/my-posts";
 
         notifyOwnerAndDistinctAuthor(baseKey, "BLOG_REJECTED", post, rev, requestType,
+                event.reason(), deepLink, deepLink, event.actorId());
+    }
+
+    private void enqueueChangesRequested(BlogDomainEvent event) {
+        BlogPost post = posts.findById(event.postId()).orElse(null);
+        BlogRevision rev = event.revisionId() == null ? null : revisions.findById(event.revisionId()).orElse(null);
+        if (post == null || rev == null) return;
+
+        String requestType = post.getPublishedRevisionId() != null ? "EDIT" : "NEW_POST";
+        String baseKey = "blog:CHANGES_REQUESTED:" + rev.getId() + ":v" + rev.getVersionNumber();
+        String deepLink = "/organizer/my-posts";
+
+        notifyOwnerAndDistinctAuthor(baseKey, "BLOG_CHANGES_REQUESTED", post, rev, requestType,
                 event.reason(), deepLink, deepLink, event.actorId());
     }
 

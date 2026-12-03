@@ -6,8 +6,19 @@ import java.util.UUID;
 import java.util.regex.Pattern;
 
 public record AnnouncementRequest(String requestId, String title, String message, NotificationPriority priority,
-                                  Audience audience) {
+                                  Audience audience, Boolean sendEmail) {
     private static final Pattern UUID_PATTERN = Pattern.compile("[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}");
+
+    /** Hàm khởi tạo tương thích ngược mặc định không gửi email. */
+    public AnnouncementRequest(String requestId, String title, String message, NotificationPriority priority,
+                               Audience audience) {
+        this(requestId, title, message, priority, audience, false);
+    }
+
+    /** Kiểm tra đợt thông báo có bật gửi kèm qua email hay không. */
+    public boolean emailEnabled() {
+        return Boolean.TRUE.equals(sendEmail);
+    }
 
     public AnnouncementRequest validated() {
         if (requestId == null || !UUID_PATTERN.matcher(requestId).matches()
@@ -32,7 +43,7 @@ public record AnnouncementRequest(String requestId, String title, String message
         };
 
         return new AnnouncementRequest(UUID.fromString(requestId).toString(), required(title, 150, "title"),
-                required(message, 5000, "message"), priority, normalized);
+                required(message, 5000, "message"), priority, normalized, emailEnabled());
     }
 
     private static boolean hasIdentifier(String value) {

@@ -76,36 +76,48 @@ public class InternalReconciliationController {
             @RequestHeader(value = TOKEN_HEADER, required = false) String token) {
         requireToken(token);
         int effective = limit == null ? DEFAULT_LIMIT : Math.min(MAX_LIMIT, Math.max(1, limit));
-        List<Map<String, Object>> result = new ArrayList<>();
-        for (Object[] r : ticketTypes.findStockDiscrepancies(effective)) {
-            Integer initial = intOrNull(r[4]);
-            Integer remaining = intOrNull(r[5]);
-            int held = intOrNull(r[6]) == null ? 0 : intOrNull(r[6]);
-            long issued = r[7] == null ? 0 : ((Number) r[7]).longValue();
-            long heldByReservations = r[8] == null ? 0 : ((Number) r[8]).longValue();
+        return ticketTypes.findStockDiscrepancies(effective).stream().map(InternalReconciliationController::stockRow).toList();
+    }
 
-            List<String> notes = new ArrayList<>();
-            if (initial == null) notes.add("INITIAL_QUANTITY_NULL");
-            if (remaining != null && remaining < 0) notes.add("REMAINING_NEGATIVE");
-            if (remaining != null && held > remaining) notes.add("HELD_EXCEEDS_REMAINING");
-            if (initial != null && remaining != null && remaining > initial) notes.add("REMAINING_EXCEEDS_INITIAL");
+    @GetMapping("/stock-reconciliation/{ticketTypeId}")
+    @Transactional(readOnly = true)
+    public Map<String, Object> stockState(@PathVariable String ticketTypeId,
+            @RequestHeader(value = TOKEN_HEADER, required = false) String token) {
+        requireToken(token);
+        return ticketTypes.findStockState(ticketTypeId).stream().findFirst().map(InternalReconciliationController::stockRow)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "TICKET_TYPE_NOT_FOUND"));
+    }
 
-            Map<String, Object> row = new LinkedHashMap<>();
-            row.put("ticketTypeId", r[0]);
-            row.put("eventId", r[1]);
-            row.put("showtimeId", r[2]);
-            row.put("name", r[3]);
-            row.put("initial", initial);
-            row.put("remaining", remaining);
-            row.put("held", held);
-            row.put("issued", issued);
-            row.put("heldByReservations", heldByReservations);
-            row.put("diffStockVsIssued", initial == null || remaining == null ? null : Math.max(0, initial - remaining) - issued);
-            row.put("diffHeldVsReservations", held - heldByReservations);
-            row.put("note", notes.isEmpty() ? null : String.join("; ", notes));
-            result.add(row);
-        }
-        return result;
+    private static Map<String, Object> stockRow(Object[] r) {
+        Integer initial = intOrNull(r[4]);
+        Integer remaining = intOrNull(r[5]);
+        int held = intOrNull(r[6]) == null ? 0 : intOrNull(r[6]);
+        long issued = r[7] == null ? 0 : ((Number) r[7]).longValue();
+        long heldByReservations = r[8] == null ? 0 : ((Number) r[8]).longValue();
+        long expiredHeld = r.length > 9 && r[9] != null ? ((Number) r[9]).longValue() : 0;
+
+        List<String> notes = new ArrayList<>();
+        if (initial == null) notes.add("INITIAL_QUANTITY_NULL");
+        if (remaining != null && remaining < 0) notes.add("REMAINING_NEGATIVE");
+        if (remaining != null && held > remaining) notes.add("HELD_EXCEEDS_REMAINING");
+        if (initial != null && remaining != null && remaining > initial) notes.add("REMAINING_EXCEEDS_INITIAL");
+
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("ticketTypeId", r[0]);
+        row.put("eventId", r[1]);
+        row.put("showtimeId", r[2]);
+        row.put("name", r[3]);
+        row.put("initial", initial);
+        row.put("remaining", remaining);
+        row.put("held", held);
+        row.put("issued", issued);
+        row.put("heldByReservations", heldByReservations);
+        row.put("activeHeld", heldByReservations - expiredHeld);
+        row.put("expiredHeld", expiredHeld);
+        row.put("diffStockVsIssued", initial == null || remaining == null ? null : Math.max(0, initial - remaining) - issued);
+        row.put("diffHeldVsReservations", held - heldByReservations);
+        row.put("note", notes.isEmpty() ? null : String.join("; ", notes));
+        return row;
     }
 
     /**
@@ -117,14 +129,36 @@ public class InternalReconciliationController {
     public Map<String, Object> fixStock(@PathVariable String ticketTypeId,
             @RequestHeader(value = TOKEN_HEADER, required = false) String token) {
         requireToken(token);
+        return fixStock(ticketTypeId, null, null, null, null);
+    }
+
+    @PostMapping("/stock-reconciliation/{ticketTypeId}/fix-confirmed")
+    @Transactional
+    public Map<String, Object> fixConfirmedStock(@PathVariable String ticketTypeId,
+            @RequestHeader(value = TOKEN_HEADER, required = false) String token,
+            @RequestParam int initial, @RequestParam int remaining, @RequestParam int held, @RequestParam long issued) {
+        requireToken(token);
+        if (initial < 0 || held < 0 || issued < 0) {
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "INVALID_STOCK_PREVIEW");
+        }
+        return fixStock(ticketTypeId, initial, remaining, held, issued);
+    }
+
+    private Map<String, Object> fixStock(String ticketTypeId, Integer initial, Integer remaining, Integer held, Long issued) {
         var type = ticketTypes.findById(ticketTypeId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "TICKET_TYPE_NOT_FOUND"));
-        long issued = tickets.countPrimaryIssuedByTicketType(ticketTypeId);
-        if (type.getInitialQuantity() == null) {
+        long currentIssued = tickets.countPrimaryIssuedByTicketType(ticketTypeId);
+        if (initial != null) {
+            long target = initial - issued;
+            if (currentIssued != issued || target == remaining || target < held
+                    || ticketTypes.setConfirmedStock(ticketTypeId, initial, remaining, held, issued, (int) target) == 0) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "STOCK_PREVIEW_CHANGED");
+            }
+        } else if (type.getInitialQuantity() == null) {
             if (type.getTotalQuantity() == null) throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "INITIAL_QUANTITY_UNKNOWN");
             ticketTypes.backfillInitialQuantityAtomic(ticketTypeId);
         } else {
-            long target = type.getInitialQuantity() - issued;
+            long target = type.getInitialQuantity() - currentIssued;
             if (target < 0) throw new ResponseStatusException(HttpStatus.CONFLICT, "INITIAL_BELOW_ISSUED");
             if (ticketTypes.setTotalQuantityAtomic(ticketTypeId, (int) target) == 0) {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "REMAINING_BELOW_HELD");
@@ -132,19 +166,19 @@ public class InternalReconciliationController {
         }
         var fresh = ticketTypes.findById(ticketTypeId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "TICKET_TYPE_NOT_FOUND"));
-        Integer initial = fresh.getInitialQuantity();
-        Integer remaining = fresh.getTotalQuantity();
+        Integer freshInitial = fresh.getInitialQuantity();
+        Integer freshRemaining = fresh.getTotalQuantity();
         Map<String, Object> row = new LinkedHashMap<>();
         row.put("ticketTypeId", fresh.getId());
         row.put("eventId", fresh.getEventId());
         row.put("showtimeId", fresh.getShowtimeId());
         row.put("name", fresh.getName());
-        row.put("initial", initial);
-        row.put("remaining", remaining);
+        row.put("initial", freshInitial);
+        row.put("remaining", freshRemaining);
         row.put("held", fresh.getReservedQuantity() == null ? 0 : fresh.getReservedQuantity());
-        row.put("issued", issued);
+        row.put("issued", currentIssued);
         row.put("heldByReservations", null);
-        row.put("diffStockVsIssued", initial == null || remaining == null ? null : Math.max(0, initial - remaining) - issued);
+        row.put("diffStockVsIssued", freshInitial == null || freshRemaining == null ? null : Math.max(0, freshInitial - freshRemaining) - currentIssued);
         row.put("diffHeldVsReservations", null);
         row.put("note", null);
         return row;

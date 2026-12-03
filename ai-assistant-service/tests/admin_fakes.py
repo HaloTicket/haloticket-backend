@@ -72,8 +72,9 @@ class FakeStore:
         rows = [a for a in self.assessments if a["event_id"] == event_id]
         return self._row(rows[-1]) if rows else None
 
-    def _latest_assessments(self, ids):
-        return {i: self._latest_assessment(i) for i in ids if self._latest_assessment(i)}
+    def _latest_assessments(self, ids, *, include_queue=True):
+        return {a["event_id"]: self._row(a) for a in self.assessments
+                if a["event_id"] in ids and (include_queue or a["trigger"] != "queue")}
 
     def _assessment_history(self, event_id, limit=10):
         return [self._row(a) for a in reversed([a for a in self.assessments if a["event_id"] == event_id])][:limit]

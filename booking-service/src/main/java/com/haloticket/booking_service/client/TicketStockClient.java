@@ -47,6 +47,14 @@ public interface TicketStockClient {
     @PostMapping("/api/internal/tickets/stock-reconciliation/{ticketTypeId}/fix")
     Map<String, Object> fixStock(@RequestHeader("X-Internal-Token") String token, @PathVariable("ticketTypeId") String ticketTypeId);
 
+    @PostMapping("/api/internal/tickets/stock-reconciliation/{ticketTypeId}/fix-confirmed")
+    Map<String, Object> fixConfirmedStock(@RequestHeader("X-Internal-Token") String token, @PathVariable("ticketTypeId") String ticketTypeId,
+                                         @RequestParam("initial") int initial, @RequestParam("remaining") int remaining,
+                                         @RequestParam("held") int held, @RequestParam("issued") long issued);
+
+    @GetMapping("/api/internal/tickets/stock-reconciliation/{ticketTypeId}")
+    Map<String, Object> stockState(@RequestHeader("X-Internal-Token") String token, @PathVariable("ticketTypeId") String ticketTypeId);
+
     /**
      * Lấy các loại vé có tồn kho lệch để đối soát.
      *

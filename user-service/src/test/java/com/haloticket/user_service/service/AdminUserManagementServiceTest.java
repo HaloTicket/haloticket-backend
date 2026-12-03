@@ -1,6 +1,7 @@
 package com.haloticket.user_service.service;
 
 import com.haloticket.user_service.dto.request.AdminUserCreateRequest;
+import com.haloticket.user_service.dto.request.AdminUserProfileUpdateRequest;
 import com.haloticket.user_service.dto.response.AdminUserListItem;
 import com.haloticket.user_service.dto.response.AdminUserStatsResponse;
 import com.haloticket.user_service.entity.AdminAudit;
@@ -100,6 +101,18 @@ class AdminUserManagementServiceTest {
     }
 
     @Test
+    void aNewAdminReceivesTheRealmRoleAndMustCompleteSetup() {
+        User fresh = user("new-admin", "kc-new-admin", UserStatus.ACTIVE, Role.CUSTOMER);
+        when(userRepository.findByEmail("new-admin@halo.vn")).thenReturn(Optional.empty(), Optional.of(fresh));
+
+        service.createUser(admin, request("new-admin@halo.vn", "New Admin", null, Role.ADMIN));
+
+        verify(keycloak).registerDormant("new-admin@halo.vn");
+        verify(keycloak).setAdminRole("kc-new-admin", true);
+        assertThat(fresh.getAdminSetupRequired()).isTrue();
+    }
+
+    @Test
     void anEmailKeycloakAlreadyHasIsAlsoAConflict() {
         when(userRepository.findByEmail("ghost@halo.vn")).thenReturn(Optional.empty());
         doThrow(new AuthApplicationService.AuthException("USER_ALREADY_EXISTS", "exists", 409)).when(keycloak).registerDormant("ghost@halo.vn");
@@ -125,6 +138,98 @@ class AdminUserManagementServiceTest {
         assertThat(AdminUserManagementService.normalizePhone("84912345678")).isEqualTo("0912345678");
         assertThat(AdminUserManagementService.normalizePhone("+84-912-345-678")).isEqualTo("0912345678");
         assertThat(AdminUserManagementService.normalizePhone("  ")).isNull();
+    }
+
+    @Test
+    void updatesProfileFieldsAndAuditsWithoutChangingAccountIdentityOrPermissions() {
+        User target = user("profile", "kc-profile", UserStatus.BANNED, Role.STAFF);
+        target.setFullName("Old Name");
+        when(userRepository.findById("profile")).thenReturn(Optional.of(target));
+
+        service.updateProfile(admin, "profile", new AdminUserProfileUpdateRequest(" New Name ", "+84 912 345 678", null, null, null));
+        verify(userRepository).save(target);
+        assertThat(target.getFullName()).isEqualTo("New Name");
+        assertThat(target.getPhoneNumber()).isEqualTo("0912345678");
+        assertThat(target.getEmail()).isEqualTo("profile@halo.vn");
+        assertThat(target.getRoles()).containsExactly(Role.STAFF);
+        assertThat(target.getStatus()).isEqualTo(UserStatus.BANNED);
+
+        ArgumentCaptor<AdminAudit> row = ArgumentCaptor.forClass(AdminAudit.class);
+        verify(audit).save(row.capture());
+        assertThat(row.getValue().getAction()).isEqualTo(AdminAudit.CHANGE_PROFILE);
+        assertThat(row.getValue().getNewValue()).isEqualTo("fullName,phoneNumber");
+    }
+
+    @Test
+    void allowsClearingPhoneWithoutReplacingName() {
+        User target = user("profile", "kc-profile", UserStatus.ACTIVE, Role.CUSTOMER);
+        target.setFullName("Old Name");
+        target.setPhoneNumber("0912345678");
+        when(userRepository.findById("profile")).thenReturn(Optional.of(target));
+
+        service.updateProfile(admin, "profile", new AdminUserProfileUpdateRequest(null, "", null, null, null));
+        assertThat(target.getFullName()).isEqualTo("Old Name");
+        assertThat(target.getPhoneNumber()).isNull();
+    }
+
+    @Test
+    void rejectsInvalidNameAndDuplicatePhoneBeforeModifyingTheProfile() {
+        User target = user("profile", "kc-profile", UserStatus.ACTIVE, Role.CUSTOMER);
+        target.setFullName("Old Name");
+        when(userRepository.findById("profile")).thenReturn(Optional.of(target));
+        when(userRepository.existsByPhoneNumberAndIdNot("0912345678", "profile")).thenReturn(true);
+
+        assertRejected(() -> service.updateProfile(admin, "profile", new AdminUserProfileUpdateRequest("a", null, null, null, null)),
+                HttpStatus.BAD_REQUEST, "INVALID_NAME");
+        assertRejected(() -> service.updateProfile(admin, "profile", new AdminUserProfileUpdateRequest("New Name", "0912345678", null, null, null)),
+                HttpStatus.CONFLICT, "PHONE_ALREADY_EXISTS");
+        assertThat(target.getFullName()).isEqualTo("Old Name");
+        verify(userRepository, never()).save(any());
+        verify(audit, never()).save(any());
+    }
+
+    @Test
+    void savesAndAuditsProfileRoleAndStatusTogether() {
+        User target = user("profile", "kc-profile", UserStatus.ACTIVE, Role.CUSTOMER);
+        target.setFullName("Old Name");
+        when(userRepository.findById("profile")).thenReturn(Optional.of(target));
+
+        service.updateProfile(admin, "profile", new AdminUserProfileUpdateRequest(
+                "New Name", null, Set.of(Role.STAFF, Role.ORGANIZER), UserStatus.INACTIVE, "  verified  "));
+
+        assertThat(target.getFullName()).isEqualTo("New Name");
+        assertThat(target.getRoles()).containsExactlyInAnyOrder(Role.STAFF, Role.ORGANIZER);
+        assertThat(target.getStatus()).isEqualTo(UserStatus.INACTIVE);
+        verify(userRepository).save(target);
+        ArgumentCaptor<AdminAudit> audits = ArgumentCaptor.forClass(AdminAudit.class);
+        verify(audit, org.mockito.Mockito.times(3)).save(audits.capture());
+        assertThat(audits.getAllValues()).extracting(AdminAudit::getAction)
+                .containsExactly(AdminAudit.CHANGE_PROFILE, AdminAudit.CHANGE_ROLES, AdminAudit.CHANGE_STATUS);
+        assertThat(audits.getAllValues().getLast().getReason()).isEqualTo("verified");
+    }
+
+    @Test
+    void combinedChangesApplyExistingGuardsBeforeSavingAnything() {
+        User target = user("profile", "kc-admin", UserStatus.ACTIVE, Role.ADMIN);
+        target.setFullName("Old Name");
+        when(userRepository.findById("profile")).thenReturn(Optional.of(target));
+
+        assertRejected(() -> service.updateProfile(admin, "profile", new AdminUserProfileUpdateRequest(
+                "New Name", null, Set.of(Role.STAFF), null, null)), HttpStatus.CONFLICT, "CANNOT_REMOVE_OWN_ADMIN");
+        assertRejected(() -> service.updateProfile(admin, "profile", new AdminUserProfileUpdateRequest(
+                "New Name", null, Set.of(Role.ADMIN, Role.STAFF), UserStatus.INACTIVE, null)),
+                HttpStatus.CONFLICT, "CANNOT_LOCK_SELF");
+
+        target.setKeycloakId("kc-other");
+        when(userRepository.countByRoleAndStatus(Role.ADMIN, UserStatus.ACTIVE)).thenReturn(1L);
+        assertRejected(() -> service.updateProfile(admin, "profile", new AdminUserProfileUpdateRequest(
+                "New Name", null, Set.of(Role.STAFF), UserStatus.INACTIVE, null)), HttpStatus.CONFLICT, "LAST_ADMIN");
+
+        assertThat(target.getFullName()).isEqualTo("Old Name");
+        assertThat(target.getRoles()).containsExactly(Role.ADMIN);
+        assertThat(target.getStatus()).isEqualTo(UserStatus.ACTIVE);
+        verify(userRepository, never()).save(any());
+        verify(audit, never()).save(any());
     }
 
     // ---- status
@@ -210,6 +315,10 @@ class AdminUserManagementServiceTest {
 
         service.updateRoles(admin, "u3", Set.of(Role.STAFF, Role.CUSTOMER));
 
+        verify(keycloak).revokeSessions("kc-u3");
+        verify(keycloak).setAdminRole("kc-u3", false);
+        assertThat(target.getAdminSetupRequired()).isFalse();
+        assertThat(target.getStatus()).isEqualTo(UserStatus.ACTIVE);
         assertThat(target.getRoles()).containsExactlyInAnyOrder(Role.STAFF, Role.CUSTOMER);
         ArgumentCaptor<AdminAudit> row = ArgumentCaptor.forClass(AdminAudit.class);
         verify(audit).save(row.capture());

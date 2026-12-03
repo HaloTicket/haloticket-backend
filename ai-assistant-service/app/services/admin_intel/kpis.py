@@ -133,7 +133,8 @@ def _item(kind: str, priority: str, title: str, evidence: dict, link: str, since
 PRIORITY_ORDER = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2}
 
 
-def build_attention(authorization: str, actor: str, health: Optional[list], now: Optional[datetime] = None) -> dict:
+def build_attention(authorization: str, actor: str, health: Optional[list], now: Optional[datetime] = None,
+                    *, read_only: bool = False) -> dict:
     """Dựng danh sách việc cần chú ý theo luật: sự kiện rủi ro cao chờ lâu, thanh toán muộn, đơn đã trả tiền thiếu vé, tin bán lại tồn đọng, dịch vụ ngừng.
 
     Sắp theo mức ưu tiên rồi theo thời điểm cũ nhất; mỗi mục kèm bằng chứng và liên kết tới trang xử lý.
@@ -146,7 +147,10 @@ def build_attention(authorization: str, actor: str, health: Optional[list], now:
     events = _safe(sources, "events", lambda: upstream.approvals(authorization))
     if events is not None:
         pending_events = [e for e in events if e.get("eventApprovalStatus") in PENDING_STATES]
-        assessed = risk_service.ensure_assessments(authorization, actor, pending_events)
+        if read_only:
+            assessed = risk_service.ensure_assessments(authorization, actor, pending_events, rules_only=True)
+        else:
+            assessed = risk_service.ensure_assessments(authorization, actor, pending_events)
         for event in pending_events:
             found = assessed.get(str(event.get("id")))
             if not found or found["risk_level"] != "HIGH":
@@ -160,7 +164,8 @@ def build_attention(authorization: str, actor: str, health: Optional[list], now:
                                {"event_id": event.get("id"), "risk_score": found["risk_score"], "hours_waiting": None if age is None else round(age, 1),
                                 "reasons": reasons}, event_link(event.get("id")), event.get("submittedAt"), str(event.get("id"))))
 
-    exceptions = _safe(sources, "late_payments", lambda: upstream.reconciliation_exceptions(authorization))
+    exceptions = _safe(sources, "late_payments", lambda: upstream.get_json(
+        authorization, "/api/bookings/admin/reconciliation/exceptions/attention") if read_only else upstream.reconciliation_exceptions(authorization))
     if exceptions is not None:
         for entry in exceptions.get("items") or []:
             if str(entry.get("status")).upper() != "OPEN":
@@ -169,9 +174,12 @@ def build_attention(authorization: str, actor: str, health: Optional[list], now:
             minutes = None if created is None else (now - created).total_seconds() / 60
             if minutes is not None and minutes < s.attn_late_payment_minutes:
                 continue
+            evidence = {"booking_code": entry.get("bookingCode"), "amount": entry.get("amount"), "kind": entry.get("kind"),
+                        "minutes_open": None if minutes is None else int(minutes)}
+            if read_only:
+                evidence.update(booking_id=entry.get("bookingId"), payment_id=entry.get("paymentId"))
             items.append(_item("LATE_PAYMENT_OPEN", "HIGH", f"Thanh toán muộn chờ xử lý: {entry.get('bookingCode')}",
-                               {"booking_code": entry.get("bookingCode"), "amount": entry.get("amount"), "kind": entry.get("kind"),
-                                "minutes_open": None if minutes is None else int(minutes)}, LINKS["reconciliation"], entry.get("createdAt"), str(entry.get("id"))))
+                               evidence, LINKS["reconciliation"], entry.get("createdAt"), str(entry.get("id"))))
 
     paid = _safe(sources, "paid_without_tickets", lambda: upstream.paid_without_tickets(authorization))
     if paid is not None:
@@ -180,9 +188,12 @@ def build_attention(authorization: str, actor: str, health: Optional[list], now:
             if minutes is None or int(minutes) < s.attn_paid_without_tickets_minutes:
                 continue
             priority = "CRITICAL" if int(minutes) >= 60 else "HIGH"
+            evidence = {"booking_code": entry.get("bookingCode"), "expected_tickets": entry.get("expectedTickets"),
+                        "issued_tickets": entry.get("issuedTickets"), "minutes_since_paid": int(minutes)}
+            if read_only:
+                evidence["booking_id"] = entry.get("bookingId")
             items.append(_item("PAID_WITHOUT_TICKETS", priority, f"Đơn đã thanh toán nhưng thiếu vé: {entry.get('bookingCode')}",
-                               {"booking_code": entry.get("bookingCode"), "expected_tickets": entry.get("expectedTickets"),
-                                "issued_tickets": entry.get("issuedTickets"), "minutes_since_paid": int(minutes)},
+                               evidence,
                                LINKS["reconciliation"], entry.get("paidAt"), str(entry.get("bookingId"))))
 
     resale = _safe(sources, "resale", lambda: upstream.resale_summary(authorization))

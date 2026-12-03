@@ -52,6 +52,24 @@ def test_a_stored_score_for_the_same_content_is_returned_without_a_model_call(wo
     assert len(st.assessments) == 1
 
 
+def test_evaluated_checks_report_actual_zero_point_checks_and_survive_cache(world):
+    up, _, _, client = world
+    up.values["category_prices"] = []
+    first = post(client, event_id="e2").json()
+    checks = {check["code"]: check for check in first["evaluated_checks"]}
+    assert checks["prohibited_ads"]["layer"] == "RULE"
+    assert checks["prohibited_ads"]["weight"] == 0
+    assert checks["schedule"]["status"] == "assessed"
+    assert all(check["message"] for check in checks.values())
+    assert "prohibited_goods" not in checks
+    assert "price_outlier" not in checks
+    assert "UNAVAILABLE:price_outlier" in first["coverage"]["signals"]["missing"]
+
+    cached = post(client, event_id="e2").json()
+    assert cached["cached"] is True
+    assert cached["evaluated_checks"] == first["evaluated_checks"]
+
+
 def test_changed_content_or_refresh_scores_again(world, monkeypatch):
     up, st, model, client = world
     post(client)
@@ -122,24 +140,41 @@ def test_the_event_id_is_validated(world):
 
 
 # review queue
-def test_batch_scores_without_a_model_call_and_lists_missing(world):
+def test_batch_lists_unscored_events_without_creating_assessments(world):
     _, st, model, client = world
     response = client.post("/api/admin/risk/batch", json={"event_ids": ["e1", "e2", "nope"]})
     body = response.json()
     assert response.status_code == 200 and not model.calls
-    assert set(body["assessments"]) == {"e1", "e2"} and body["missing"] == ["nope"]
-    assert body["assessments"]["e2"]["risk_score"] > body["assessments"]["e1"]["risk_score"]
-    assert body["assessments"]["e1"]["ai_layer"] == "skipped" and body["assessments"]["e1"]["complete"] is False
-    assert {a["trigger"] for a in st.assessments} == {"queue"}
+    assert body == {"assessments": {}, "missing": ["e1", "e2", "nope"]}
+    assert not st.assessments
 
 
-def test_batch_reuses_stored_scores_and_ai_runs_later_on_the_same_content(world):
+def test_batch_reuses_detail_score_and_excludes_preliminary_queue_rows(world):
     _, st, model, client = world
-    client.post("/api/admin/risk/batch", json={"event_ids": ["e1"]})
-    client.post("/api/admin/risk/batch", json={"event_ids": ["e1"]})
+    detail = post(client).json()
+    risk_service.ensure_assessments("", "admin-1", [PHONE])
+    risk_service.assess("", "admin-1", "e1", run_ai=False, refresh=True, trigger="queue", event=CLEAN)
+    batch = client.post("/api/admin/risk/batch", json={"event_ids": ["e1", "e2"]}).json()
+    assert batch["missing"] == ["e2"]
+    score = batch["assessments"]["e1"]
+    assert score["assessment_id"] == detail["assessment_id"] and score["stored"]
+    assert score["risk_score"] == 0 and score["complete"] is True
+    assert len(st.assessments) == 3 and len(model.calls) == 1
+
+
+def test_batch_returns_a_partial_detail_score_but_not_for_changed_content(world, monkeypatch):
+    up, st, _, client = world
+    monkeypatch.setattr(risk_service, "ai_invoke", FakeModel(ai_error(AI_UNAVAILABLE)))
+    detail = post(client, event_id="e2").json()
+    request = {"event_ids": ["e2"]}
+    batch = client.post("/api/admin/risk/batch", json=request).json()
+    assert batch["assessments"]["e2"]["risk_score"] == detail["risk_score"]
+    assert batch["assessments"]["e2"]["complete"] is False
+
+    up.values["approvals"] = [CLEAN, {**PHONE, "title": "Tên đã thay đổi"}]
+    upstream.reset_for_tests()
+    assert client.post("/api/admin/risk/batch", json=request).json() == {"assessments": {}, "missing": ["e2"]}
     assert len(st.assessments) == 1
-    detail = post(client).json()  # opening the detail: the AI layer was never run for this content, so it runs now
-    assert detail["coverage"]["ai"] == "ran" and len(model.calls) == 1
 
 
 def test_batch_when_the_event_service_is_down_is_a_502_with_a_code(world):
@@ -171,7 +206,7 @@ def test_agreement_counts_recorded_and_derived_decisions(world):
     up, st, _, client = world
     events = [event(f"h{i}", description="Bán vũ khí quân dụng giá rẻ") for i in range(2)] + [event(f"l{i}", title=f"Đêm nhạc số {i}", description=f"Chương trình số {i} gồm các tiết mục khác nhau") for i in range(2)] + [event("m", description="Tài trợ bởi thuốc lá điện tử XYZ", title="Hòa nhạc tài trợ")]
     up.values["approvals"] = events
-    client.post("/api/admin/risk/batch", json={"event_ids": [e["id"] for e in events]})
+    risk_service.ensure_assessments("", "admin-1", events)
     # h0 rejected (agree, recorded), h1 approved (disagree, derived from status), l0 approved (agree, derived), l1 still pending;
     # m advertises tobacco: the policy puts that at HIGH, so approving it is a disagreement
     up.values["approvals"] = [{**events[0], "eventApprovalStatus": "REJECTED"}, {**events[1], "eventApprovalStatus": "APPROVED"},

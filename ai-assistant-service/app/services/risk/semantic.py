@@ -83,8 +83,12 @@ def _model_name(response) -> Optional[str]:
 def run_with_meta(invoke: Callable, texts: dict, organizer_name: str, actor: Optional[str]) -> tuple:
     """Trả (flags, meta). meta ghi phiên bản prompt và, khi nhà cung cấp báo, cả tên mô hình. Ném ngoại lệ khi có bất kỳ lỗi nào."""
     prompt = build_prompt(texts.get("title", ""), texts.get("description", ""), organizer_name, new_delimiter())
-    response = invoke("risk_scoring", [("human", prompt)], actor=actor)
-    meta = {"prompt_version": PROMPT_VERSION}
+    return invoke_flags(invoke, [("human", prompt)], PROMPT_VERSION, actor)
+
+
+def invoke_flags(invoke: Callable, messages: list, prompt_version: str, actor: Optional[str] = None) -> tuple:
+    response = invoke("risk_scoring", messages, actor=actor)
+    meta = {"prompt_version": prompt_version}
     model = _model_name(response)
     if model:
         meta["model"] = model

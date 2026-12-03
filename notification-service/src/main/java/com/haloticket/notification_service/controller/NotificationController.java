@@ -28,7 +28,7 @@ import java.time.Instant;
 import java.util.List;
 
 /**
- * REST endpoints for inbox items, notification templates and internal publishers.
+ * Các endpoint REST cho hộp thư thông báo, mẫu thông báo và API phát thông báo nội bộ.
  */
 @RestController
 @RequestMapping("/api/notifications")
@@ -149,7 +149,7 @@ public class NotificationController {
         return ResponseEntity.ok(notificationService.markAsRead(id, scopes.readableNotificationAliases(id)));
     }
 
-    /** Mark a notification as unread; only its verified owner can call this endpoint. */
+    /** Đánh dấu một thông báo là chưa đọc; chỉ chủ sở hữu đã xác thực mới được gọi endpoint này. */
     @PatchMapping("/{id}/unread")
     public ResponseEntity<NotificationResponse> markAsUnread(@PathVariable String id) {
         return ResponseEntity.ok(notificationService.markAsUnread(id, scopes.readableNotificationAliases(id)));

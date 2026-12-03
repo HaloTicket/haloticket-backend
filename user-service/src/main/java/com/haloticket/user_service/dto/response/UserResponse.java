@@ -7,6 +7,7 @@ import lombok.Builder;
 import lombok.Data;
 
 import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
 import java.util.Set;
 
 /** Thông tin người dùng trả về cho client. */
@@ -23,4 +24,5 @@ public class UserResponse {
     private UserStatus status;
     private Set<Role> roles;
     private LocalDateTime createdAt;
+    private OffsetDateTime lastLoginAt;
 }

@@ -10,6 +10,8 @@ import java.util.List;
 public interface VenueService {
     /** Lấy toàn bộ địa điểm; nếu bảng còn trống thì tự khởi tạo từ dữ liệu sự kiện có sẵn. */
     List<VenueResponse> getAllVenues();
+    /** Lấy địa điểm kèm số sự kiện hiện tại cho quản trị viên. */
+    List<VenueResponse> getAdminVenues();
     /** Lấy một địa điểm theo id. */
     VenueResponse getVenueById(Long id);
     /** Tạo địa điểm mới; nếu đã có địa điểm trùng tên (không phân biệt hoa thường) thì cập nhật địa điểm đó. */

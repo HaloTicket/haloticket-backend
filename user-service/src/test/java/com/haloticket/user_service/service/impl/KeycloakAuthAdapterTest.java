@@ -27,6 +27,45 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 class KeycloakAuthAdapterTest {
 
     @Test
+    void verifiesPasswordAndOtpThenClosesOnlyTheTemporaryProofSession() {
+        String tokenUrl = "http://localhost:9080/realms/haloticket-realm/protocol/openid-connect/token";
+        String proof = new com.nimbusds.jwt.PlainJWT(new com.nimbusds.jwt.JWTClaimsSet.Builder().subject("target").build()).serialize();
+        mockServer.expect(requestTo(tokenUrl)).andExpect(method(HttpMethod.POST))
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("otp=654321")))
+                .andRespond(withSuccess("""
+                        {"access_token":"%s","refresh_token":"temporary-refresh","expires_in":300}
+                        """.formatted(proof), MediaType.APPLICATION_JSON));
+        mockServer.expect(requestTo("http://localhost:9080/realms/haloticket-realm/protocol/openid-connect/logout"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("refresh_token=temporary-refresh")))
+                .andRespond(withStatus(HttpStatus.NO_CONTENT));
+        adapter.verifyCurrentPassword("target", "admin@example.test", "Current-password1", "654321");
+
+        mockServer.verify();
+    }
+
+    @Test
+    void grantsAdminUsingOnlyTheUsersAssignableRealmRoles() {
+        String mappings = "http://localhost:9080/admin/realms/haloticket-realm/users/target/role-mappings/realm";
+        mockServer.expect(requestTo("http://localhost:9080/realms/haloticket-realm/protocol/openid-connect/token"))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withSuccess("{\"access_token\":\"admin-token\",\"expires_in\":300}", MediaType.APPLICATION_JSON));
+        mockServer.expect(requestTo(mappings)).andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        mockServer.expect(requestTo(mappings + "/available")).andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("""
+                        [{"id":"admin-role","name":"ROLE_ADMIN","composite":false},{"id":"user-role","name":"ROLE_USER"}]
+                        """, MediaType.APPLICATION_JSON));
+        mockServer.expect(requestTo(mappings)).andExpect(method(HttpMethod.POST))
+                .andExpect(content().json("[{\"id\":\"admin-role\",\"name\":\"ROLE_ADMIN\"}]"))
+                .andRespond(withStatus(HttpStatus.NO_CONTENT));
+
+        adapter.setAdminRole("target", true);
+
+        mockServer.verify();
+    }
+
+    @Test
     void refreshExchangesAndReturnsRotatedTokens() {
         mockServer.expect(requestTo("http://localhost:9080/realms/haloticket-realm/protocol/openid-connect/token"))
                 .andExpect(method(HttpMethod.POST))

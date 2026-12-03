@@ -52,7 +52,14 @@
       {
         "name": "ROLE_ADMIN",
         "description": "System Administrator Role",
-        "composite": false,
+        "composite": true,
+        "composites": {
+          "client": {
+            "account": [
+              "manage-account"
+            ]
+          }
+        },
         "clientRole": false
       },
       {

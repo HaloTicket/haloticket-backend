@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Import;
 import org.springframework.security.config.annotation.web.reactive.EnableWebFluxSecurity;
 import org.springframework.security.config.web.server.ServerHttpSecurity;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -34,9 +35,10 @@ class ReportAuthorizationTest {
     @Configuration
     @EnableWebFlux
     @EnableWebFluxSecurity
+    @Import(AdminAccessTestProvider.class)
     static class TestConfiguration {
         @Bean
-        SecurityWebFilterChain security(ServerHttpSecurity http) {
+        SecurityWebFilterChain security(ServerHttpSecurity http, AdminAccessTestProvider provider) {
             var config = new SecurityConfig() {
                 @Override ReactiveJwtDecoder jwtDecoder() {
                     return value -> Mono.just(Jwt.withTokenValue(value).header("alg", "none").subject("test")
@@ -44,6 +46,7 @@ class ReportAuthorizationTest {
                 }
             };
             ReflectionTestUtils.setField(config, "allowedOrigins", "http://localhost:5173");
+            provider.configure(config);
             return config.springSecurityFilterChain(http);
         }
     }

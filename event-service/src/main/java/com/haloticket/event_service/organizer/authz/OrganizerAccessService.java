@@ -11,6 +11,7 @@ import com.haloticket.event_service.member.repository.StaffAssignmentRepository;
 import com.haloticket.event_service.organizer.entity.OrganizerMember;
 import com.haloticket.event_service.organizer.model.OrganizerMembershipStatus;
 import com.haloticket.event_service.organizer.repository.OrganizerMemberRepository;
+import com.haloticket.event_service.organizer.service.OrganizerOperationalStatus;
 import com.haloticket.event_service.shared.authz.CallerIds;
 import com.haloticket.event_service.shared.authz.EventAccessService;
 import com.haloticket.event_service.shared.authz.Permission;
@@ -44,7 +45,7 @@ public class OrganizerAccessService {
         EventOrganizer organizer = organizerRepository.findById(organizerId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "ORGANIZER_NOT_FOUND"));
         if (platformAdmin) {
-            return new OrganizerAccess(organizerId, userId, true, null, null, false, OrganizerRolePermissions.all());
+            return new OrganizerAccess(organizerId, userId, true, null, null, false, operationalPermissions(organizer, OrganizerRolePermissions.all()));
         }
         if (userId == null || userId.isBlank()) {
             return new OrganizerAccess(organizerId, userId, false, null, null, false, Set.of());
@@ -65,7 +66,7 @@ public class OrganizerAccessService {
                 member.getRole(),
                 member.getId(),
                 false,
-                OrganizerRolePermissions.of(member.getRole())
+                operationalPermissions(organizer, OrganizerRolePermissions.of(member.getRole()))
         );
     }
 
@@ -217,6 +218,18 @@ public class OrganizerAccessService {
             }
         }
         return false;
+    }
+
+    @Transactional(readOnly = true)
+    public boolean isSuspended(String organizerId) {
+        return organizerId != null && organizerRepository.findById(organizerId)
+                .map(OrganizerOperationalStatus::suspended).orElse(false);
+    }
+
+    private static Set<OrganizerPermission> operationalPermissions(EventOrganizer organizer, Set<OrganizerPermission> permissions) {
+        if (!OrganizerOperationalStatus.suspended(organizer)) return permissions;
+        return permissions.stream().filter(p -> p == OrganizerPermission.ORGANIZER_READ
+                || p == OrganizerPermission.REVIEW_READ || p == OrganizerPermission.QUESTION_READ).collect(Collectors.toUnmodifiableSet());
     }
 
     private boolean validAssignment(String userId, StaffAssignment assignment, Event event, Permission permission) {

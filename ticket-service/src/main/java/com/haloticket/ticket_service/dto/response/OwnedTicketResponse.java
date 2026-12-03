@@ -46,12 +46,14 @@ public record OwnedTicketResponse(String id, String bookingCode, String eventId,
                     : "Hàng " + ticket.getSeatRowLabel() + " - Ghế " + ticket.getSeatNumberLabel();
         }
 
-        return new OwnedTicketResponse(ticket.getId(), ticket.getBookingId(), ticket.getEventId(), typeId, typeName, paidPrice,
+        String purchaseReference = ticket.getTransferPurchaseReference() != null
+                ? ticket.getTransferPurchaseReference() : ticket.getBookingId();
+        return new OwnedTicketResponse(ticket.getId(), purchaseReference, ticket.getEventId(), typeId, typeName, paidPrice,
                 price, ticket.getAcquisitionType() == null ? "PRIMARY" : ticket.getAcquisitionType(),
                 ticket.getStatus() == null ? null : ticket.getStatus().name(),
                 isValid ? ticket.getQrCodeHash() : null,
                 ticket.getQrVersion(), ticket.getIssuedAt(), seatName,
-                ticket.getBookingId(), ticket.getShowtimeId() != null ? ticket.getShowtimeId()
+                purchaseReference, ticket.getShowtimeId() != null ? ticket.getShowtimeId()
                         : ticket.getTicketType() == null ? null : ticket.getTicketType().getShowtimeId(),
                 seat == null || seat.getSeatRow() == null || seat.getSeatRow().getSeatZone() == null
                         ? ticket.getSeatSection() : seat.getSeatRow().getSeatZone().getName(),

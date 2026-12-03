@@ -22,6 +22,7 @@ public class MarketplaceEventListener {
     private final ProcessedEventRepository processedEvents;
     private final TicketListingService listingService;
     private final com.haloticket.marketplace_service.service.ResalePurchaseService purchaseService;
+    private final com.haloticket.marketplace_service.service.GiftTransferFailureService giftFailures;
 
     /**
      * Xử lý kết quả khóa vé: báo cho service để saga tiếp tục (đã khóa) hoặc thất bại.
@@ -63,8 +64,9 @@ public class MarketplaceEventListener {
                 if ("TRANSFERRED".equals(root.path("state").asText())) {
                     purchaseService.handleOwnershipTransferred(sagaId);
                     listingService.handleOwnershipTransferred(sagaId);
-                } else {
+                } else if ("REJECTED".equals(root.path("state").asText())) {
                     purchaseService.handleOwnershipTransferFailed(sagaId, "TICKET_TRANSFER_REJECTED");
+                    giftFailures.handle(sagaId);
                 }
             }
         } catch (Exception exception) { throw new IllegalStateException("Failed to process TICKET_OWNERSHIP_TRANSFERRED", exception); }

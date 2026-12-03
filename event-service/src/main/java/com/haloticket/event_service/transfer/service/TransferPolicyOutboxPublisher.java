@@ -15,6 +15,7 @@ import java.util.concurrent.TimeUnit;
 @Component @RequiredArgsConstructor @Slf4j
 public class TransferPolicyOutboxPublisher {
     public static final String TOPIC = "haloticket.event.transfer-policy.changed.v1";
+    public static final String PLATFORM_TOPIC = "haloticket.event.platform-transfer-policy.changed.v1";
     private final TransferPolicyOutboxRepository repository;
     private final KafkaTemplate<String, Object> kafka;
     private final ObjectMapper mapper;
@@ -25,7 +26,8 @@ public class TransferPolicyOutboxPublisher {
     public void publish() {
         for (var item : repository.lockDue(Instant.now())) {
             try {
-                kafka.send(TOPIC, item.getEventId(), mapper.readTree(item.getPayload())).get(10, TimeUnit.SECONDS);
+                String topic = TransferPolicySupport.PLATFORM_SCOPE.equals(item.getEventId()) ? PLATFORM_TOPIC : TOPIC;
+                kafka.send(topic, item.getEventId(), mapper.readTree(item.getPayload())).get(10, TimeUnit.SECONDS);
                 item.setStatus("PUBLISHED");
                 item.setPublishedAt(Instant.now());
             } catch (Exception failure) {

@@ -25,7 +25,9 @@ public interface PayoutService {
     /** Liệt kê các yêu cầu rút tiền đang chờ duyệt. */
     List<PayoutResponse> getPendingPayouts();
     /** Liệt kê mọi yêu cầu rút tiền cho trang quản trị, kèm tên sự kiện nếu tra được. */
-    List<PayoutResponse> getAllAdminPayouts();
+    List<PayoutResponse> getAllAdminPayouts(String authorization);
+    /** Lấy một yêu cầu cho admin cùng thông tin sự kiện nếu tra được. */
+    PayoutResponse getAdminPayout(String payoutId, String authorization);
     /** Liệt kê các yêu cầu rút tiền của một organizer. */
     List<PayoutResponse> getOrganizerPayouts(String organizerId);
     /** Tổng hợp tài chính của organizer theo từng sự kiện: doanh thu, phí nền tảng, hoàn tiền, số tiền được rút và điều kiện rút. */

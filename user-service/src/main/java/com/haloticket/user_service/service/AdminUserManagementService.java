@@ -1,6 +1,7 @@
 package com.haloticket.user_service.service;
 
 import com.haloticket.user_service.dto.request.AdminUserCreateRequest;
+import com.haloticket.user_service.dto.request.AdminUserProfileUpdateRequest;
 import com.haloticket.user_service.dto.response.AdminAuditItem;
 import com.haloticket.user_service.dto.response.AdminUserListItem;
 import com.haloticket.user_service.dto.response.AdminUserStatsResponse;
@@ -25,6 +26,7 @@ import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -52,6 +54,14 @@ public class AdminUserManagementService {
     private final KeycloakAuthPort keycloakAuthPort;
     private final AdminAuditRepository auditRepository;
 
+    @Transactional(readOnly = true)
+    public Page<String> findTransferSubjects(String query, Pageable pageable) {
+        String keyword = query.strip().toLowerCase(java.util.Locale.ROOT);
+        if (keyword.isEmpty() || keyword.length() > 160) return Page.empty(pageable);
+        String pattern = "%" + keyword.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%";
+        return userRepository.findTransferSubjects(pattern, pageable);
+    }
+
     /**
      * Mở tài khoản cho người khác: kiểm tra email, họ tên, số điện thoại và vai trò, tạo tài khoản "ngủ" trong Keycloak rồi lưu
      * thông tin vào bảng user ở trạng thái {@code ACTIVE} và ghi nhật ký.
@@ -69,10 +79,7 @@ public class AdminUserManagementService {
         if (email.isEmpty() || email.length() > 254 || !EMAIL.matcher(email).matches()) {
             throw error(HttpStatus.BAD_REQUEST, "INVALID_EMAIL");
         }
-        String fullName = request.getFullName() == null ? "" : request.getFullName().trim();
-        if (fullName.length() < 2 || fullName.length() > 100) {
-            throw error(HttpStatus.BAD_REQUEST, "INVALID_NAME");
-        }
+        String fullName = validatedName(request.getFullName());
         String phone = normalizePhone(request.getPhoneNumber());
         Set<Role> roles = validatedRoles(request.getRoles());
 
@@ -103,10 +110,59 @@ public class AdminUserManagementService {
         user.setPhoneNumber(phone);
         user.setRoles(new HashSet<>(roles));
         user.setStatus(UserStatus.ACTIVE);
+        if (roles.contains(Role.ADMIN)) {
+            user.setAdminSetupRequired(true);
+            keycloakAuthPort.setAdminRole(user.getKeycloakId(), true);
+        }
         user = userRepository.save(user);
 
         audit(actor, AdminAudit.CREATE_USER, user, null, describeRoles(roles), null);
         return toItem(user);
+    }
+
+    /** Cập nhật hồ sơ và quyền trong cùng một giao dịch, kiểm tra mọi thay đổi trước khi ghi. */
+    @Transactional
+    public void updateProfile(Jwt actor, String id, AdminUserProfileUpdateRequest request) {
+        if (request == null || (request.fullName() == null && request.phoneNumber() == null
+                && request.roles() == null && request.status() == null)) {
+            throw error(HttpStatus.BAD_REQUEST, "INVALID_BODY");
+        }
+        User user = find(id);
+        String name = request.fullName() == null ? user.getFullName() : validatedName(request.fullName());
+        String phone = request.phoneNumber() == null ? user.getPhoneNumber() : normalizePhone(request.phoneNumber());
+        Set<Role> beforeRoles = currentRoles(user);
+        Set<Role> roles = request.roles() == null ? beforeRoles : validatedRoles(request.roles());
+        UserStatus beforeStatus = user.getStatus();
+        UserStatus status = request.status() == null ? beforeStatus : request.status();
+        String reason = cleanReason(request.reason());
+
+        boolean nameChanged = !Objects.equals(name, user.getFullName());
+        boolean phoneChanged = !Objects.equals(phone, user.getPhoneNumber());
+        boolean rolesChanged = !beforeRoles.equals(roles);
+        boolean statusChanged = beforeStatus != status;
+        if (!nameChanged && !phoneChanged && !rolesChanged && !statusChanged) {
+            return;
+        }
+        if (phoneChanged && phone != null && userRepository.existsByPhoneNumberAndIdNot(phone, id)) {
+            throw error(HttpStatus.CONFLICT, "PHONE_ALREADY_EXISTS");
+        }
+        if (rolesChanged) validateRoleChange(actor, user, roles);
+        if (statusChanged) validateStatusChange(actor, user, status);
+        if (rolesChanged) syncAdminRole(user, beforeRoles, roles);
+        if (statusChanged && status != UserStatus.ACTIVE && roles.contains(Role.ADMIN)) keycloakAuthPort.revokeSessions(user.getKeycloakId());
+
+        user.setFullName(name);
+        user.setPhoneNumber(phone);
+        if (rolesChanged) user.setRoles(new HashSet<>(roles));
+        if (statusChanged) user.setStatus(status);
+        userRepository.save(user);
+
+        if (nameChanged || phoneChanged) {
+            String changedFields = nameChanged ? (phoneChanged ? "fullName,phoneNumber" : "fullName") : "phoneNumber";
+            audit(actor, AdminAudit.CHANGE_PROFILE, user, null, changedFields, null);
+        }
+        if (rolesChanged) auditRoleChange(actor, user, beforeRoles, roles);
+        if (statusChanged) auditStatusChange(actor, user, beforeStatus, status, reason);
     }
 
     /**
@@ -129,18 +185,12 @@ public class AdminUserManagementService {
         if (user.getStatus() == status) {
             return;
         }
-        if (status != UserStatus.ACTIVE) {
-            if (isSelf(actor, user)) {
-                throw error(HttpStatus.CONFLICT, "CANNOT_LOCK_SELF");
-            }
-            if (isLastActiveAdmin(user)) {
-                throw error(HttpStatus.CONFLICT, "LAST_ADMIN");
-            }
-        }
+        validateStatusChange(actor, user, status);
+        if (status != UserStatus.ACTIVE && currentRoles(user).contains(Role.ADMIN)) keycloakAuthPort.revokeSessions(user.getKeycloakId());
         UserStatus before = user.getStatus();
         user.setStatus(status);
         userRepository.save(user);
-        audit(actor, AdminAudit.CHANGE_STATUS, user, before == null ? null : before.name(), status.name(), cleanReason);
+        auditStatusChange(actor, user, before, status, cleanReason);
     }
 
     /**
@@ -156,23 +206,15 @@ public class AdminUserManagementService {
     public void updateRoles(Jwt actor, String id, Set<Role> requested) {
         Set<Role> roles = validatedRoles(requested);
         User user = find(id);
-        Set<Role> before = user.getRoles() == null ? Set.of() : user.getRoles();
+        Set<Role> before = currentRoles(user);
         if (before.equals(roles)) {
             return;
         }
-        boolean losesAdmin = before.contains(Role.ADMIN) && !roles.contains(Role.ADMIN);
-        if (losesAdmin) {
-            if (isSelf(actor, user)) {
-                throw error(HttpStatus.CONFLICT, "CANNOT_REMOVE_OWN_ADMIN");
-            }
-            if (isLastActiveAdmin(user)) {
-                throw error(HttpStatus.CONFLICT, "LAST_ADMIN");
-            }
-        }
-        String oldValue = describeRoles(before);
+        validateRoleChange(actor, user, roles);
+        syncAdminRole(user, before, roles);
         user.setRoles(new HashSet<>(roles));
         userRepository.save(user);
-        audit(actor, AdminAudit.CHANGE_ROLES, user, oldValue, describeRoles(roles), null);
+        auditRoleChange(actor, user, before, roles);
     }
 
     /**
@@ -233,6 +275,47 @@ public class AdminUserManagementService {
         boolean activeAdmin = target.getStatus() == UserStatus.ACTIVE
                 && target.getRoles() != null && target.getRoles().contains(Role.ADMIN);
         return activeAdmin && userRepository.countByRoleAndStatus(Role.ADMIN, UserStatus.ACTIVE) <= 1;
+    }
+
+    private static Set<Role> currentRoles(User user) {
+        return user.getRoles() == null ? Set.of() : user.getRoles();
+    }
+
+    private void validateRoleChange(Jwt actor, User user, Set<Role> roles) {
+        if (!currentRoles(user).contains(Role.ADMIN) || roles.contains(Role.ADMIN)) return;
+        if (isSelf(actor, user)) throw error(HttpStatus.CONFLICT, "CANNOT_REMOVE_OWN_ADMIN");
+        if (isLastActiveAdmin(user)) throw error(HttpStatus.CONFLICT, "LAST_ADMIN");
+    }
+
+    private void syncAdminRole(User user, Set<Role> before, Set<Role> after) {
+        boolean wasAdmin = before.contains(Role.ADMIN);
+        boolean isAdmin = after.contains(Role.ADMIN);
+        if (wasAdmin == isAdmin) return;
+        if (!isAdmin) keycloakAuthPort.revokeSessions(user.getKeycloakId());
+        keycloakAuthPort.setAdminRole(user.getKeycloakId(), isAdmin);
+        user.setAdminSetupRequired(isAdmin);
+    }
+
+    private void validateStatusChange(Jwt actor, User user, UserStatus status) {
+        if (status == UserStatus.ACTIVE) return;
+        if (isSelf(actor, user)) throw error(HttpStatus.CONFLICT, "CANNOT_LOCK_SELF");
+        if (isLastActiveAdmin(user)) throw error(HttpStatus.CONFLICT, "LAST_ADMIN");
+    }
+
+    private void auditRoleChange(Jwt actor, User user, Set<Role> before, Set<Role> after) {
+        audit(actor, AdminAudit.CHANGE_ROLES, user, describeRoles(before), describeRoles(after), null);
+    }
+
+    private void auditStatusChange(Jwt actor, User user, UserStatus before, UserStatus after, String reason) {
+        audit(actor, AdminAudit.CHANGE_STATUS, user, before == null ? null : before.name(), after.name(), reason);
+    }
+
+    private static String validatedName(String raw) {
+        String name = raw == null ? "" : raw.trim();
+        if (name.length() < 2 || name.length() > 100) {
+            throw error(HttpStatus.BAD_REQUEST, "INVALID_NAME");
+        }
+        return name;
     }
 
     /**

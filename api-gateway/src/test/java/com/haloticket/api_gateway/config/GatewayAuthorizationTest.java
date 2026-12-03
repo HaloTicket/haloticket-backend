@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.config.annotation.web.reactive.EnableWebFluxSecurity;
 import org.springframework.security.config.web.server.ServerHttpSecurity;
@@ -55,6 +56,9 @@ class GatewayAuthorizationTest {
             new Route("PUT", "/api/events/categories/order"),
             new Route("DELETE", "/api/events/categories/some-id"),
             new Route("POST", "/api/events/venues"),
+            new Route("GET", "/api/events/venues/admin"),
+            new Route("PUT", "/api/events/transfer-platform-policy"),
+            new Route("POST", "/api/events/transfer-platform-policy/impact"),
             // order reconciliation: admin only at the gateway, before the generic /api/bookings/** login rule
             new Route("GET", "/api/bookings/admin/reconciliation/summary"),
             new Route("GET", "/api/bookings/admin/reconciliation/exceptions"),
@@ -123,6 +127,7 @@ class GatewayAuthorizationTest {
             new Route("GET", "/api/events"),
             new Route("GET", "/api/events/some-event"),
             new Route("GET", "/api/events/search"),
+            new Route("GET", "/api/events/transfer-platform-policy"),
             new Route("GET", "/api/events/categories"),
             new Route("GET", "/api/events/venues"),
             new Route("GET", "/api/events/trending-searches"),
@@ -277,15 +282,17 @@ class GatewayAuthorizationTest {
     @Configuration
     @EnableWebFlux
     @EnableWebFluxSecurity
+    @Import(AdminAccessTestProvider.class)
     static class TestConfiguration {
         @Bean
-        SecurityWebFilterChain security(ServerHttpSecurity http) {
+        SecurityWebFilterChain security(ServerHttpSecurity http, AdminAccessTestProvider provider) {
             var config = new SecurityConfig() {
                 @Override ReactiveJwtDecoder jwtDecoder() {
                     return value -> Mono.just(token(value));
                 }
             };
             ReflectionTestUtils.setField(config, "allowedOrigins", "http://localhost:5173");
+            provider.configure(config);
             return config.springSecurityFilterChain(http);
         }
 

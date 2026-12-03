@@ -9,6 +9,9 @@ import com.haloticket.event_service.analytics.dto.EventAnalyticsResponse;
 import com.haloticket.event_service.shared.client.OrganizerEligibilityResponse;
 import com.haloticket.event_service.voucher.dto.VoucherResponse;
 import com.haloticket.event_service.event.entity.Event;
+import com.haloticket.event_service.event.model.EventStatus;
+import com.haloticket.event_service.venue.entity.Venue;
+import com.haloticket.event_service.venue.repository.VenueRepository;
 import com.haloticket.event_service.member.entity.StaffAssignment;
 import com.haloticket.event_service.member.model.StaffAssignmentStatus;
 import com.haloticket.event_service.member.model.StaffRole;
@@ -78,6 +81,8 @@ class EventScopedAuthorizationTest {
     MockMvc mvc;
     @Autowired
     EventRepository events;
+    @Autowired
+    VenueRepository venues;
     @Autowired
     StaffAssignmentRepository assignments;
     @Autowired
@@ -400,6 +405,34 @@ class EventScopedAuthorizationTest {
             assertThat(codeOf(write, "root")).as("root " + write).isNotIn(401, 403);
         }
         assertThat(codeOf(get("/api/events/venues"), null)).as("reading stays public").isEqualTo(200);
+        assertThat(codeOf(get("/api/events/venues/admin"), null)).isEqualTo(401);
+        assertThat(codeOf(get("/api/events/venues/admin"), "owner-a")).isEqualTo(403);
+        assertThat(codeOf(get("/api/events/venues/admin"), "root")).isEqualTo(200);
+    }
+
+    @Test
+    void adminVenueListCountsCurrentEventsAndUsesCityToResolveDuplicateNames() throws Exception {
+        Venue venue = venues.save(Venue.builder()
+                .name("Nhà hát QA").city("Hà Nội").eventsHosted(91).build());
+        Venue duplicate = venues.save(Venue.builder().name("Nhà hát QA").city("Đà Nẵng").build());
+        Venue unique = venues.save(Venue.builder().name("Sân vận động QA").city("Đà Nẵng").build());
+        events.saveAll(List.of(
+                Event.builder().title("Matching live").locationName("  nhà hát qa  ").city("Hà Nội").eventStatus(EventStatus.LIVE).build(),
+                Event.builder().title("Matching pending").locationName("Nhà hát QA").city("Hà Nội").eventStatus(EventStatus.PENDING).build(),
+                Event.builder().title("Another city").locationName("Nhà hát QA").city("Đà Nẵng").eventStatus(EventStatus.APPROVED).build(),
+                Event.builder().title("Draft").locationName("Nhà hát QA").city("Hà Nội").eventStatus(EventStatus.DRAFT).build(),
+                Event.builder().title("Another venue").locationName("Nhà hát QA phụ").city("Hà Nội").eventStatus(EventStatus.LIVE).build(),
+                Event.builder().title("No city, duplicate name").locationName("Nhà hát QA").eventStatus(EventStatus.LIVE).build(),
+                Event.builder().title("Unique venue with old city data").locationName("Sân vận động QA").city("Hưng Yên").eventStatus(EventStatus.LIVE).build()
+        ));
+        String row = "$[?(@.id == " + venue.getId() + ")].eventsHosted";
+        mvc.perform(as(get("/api/events/venues/admin"), "root"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath(row).value(2))
+                .andExpect(jsonPath("$[?(@.id == " + duplicate.getId() + ")].eventsHosted").value(1))
+                .andExpect(jsonPath("$[?(@.id == " + unique.getId() + ")].eventsHosted").value(1));
+        mvc.perform(get("/api/events/venues"))
+                .andExpect(status().isOk()).andExpect(jsonPath(row).value(91));
     }
 
     @Test

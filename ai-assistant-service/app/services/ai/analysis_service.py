@@ -54,6 +54,15 @@ def reset_for_tests() -> None:
         _engines.clear()
 
 
+def analyze_workspace(question: str, lang: str, actor: str) -> dict:
+    """Use the existing metered SQL engine with the admin workspace presentation contract."""
+    token = _actor.set(actor)
+    try:
+        return outcome(engine_for("analysis").analyze_data(question, AnalysisScope.admin(), workspace_lang=lang))
+    finally:
+        _actor.reset(token)
+
+
 def analyze(question: str, scope: Optional[AnalysisScope], profile: str = "analysis", actor: Optional[str] = None,
             engine=None) -> dict:
     """Chạy câu hỏi và trả về dict thành công của engine. `HTTPException` (503 AI_DB_NOT_CONFIGURED) được ném tiếp.

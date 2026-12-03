@@ -19,6 +19,7 @@ public class ResalePolicyService {
     private final ResalePolicyRepository policyRepository;
     private final EventAccessService access;
     private final TransferPolicySupport support;
+    private final PlatformTransferPolicyService platform;
 
     /**
      * Lấy chính sách bán lại vé của sự kiện.
@@ -57,6 +58,11 @@ public class ResalePolicyService {
         support.validate(eventId, request.opensAt(), request.closesAt(), scope, ids);
         ResalePolicy policy = existing != null ? existing : ResalePolicy.builder().eventId(eventId).build();
         Object before = existing != null ? ResalePolicyResponse.from(existing) : null;
+        BigDecimal fee = request.serviceFeePercent() != null ? request.serviceFeePercent() : policy.getServiceFeePercent();
+        boolean unchanged = existing != null && request.minPricePercent().compareTo(existing.getMinPricePercent()) == 0
+                && request.maxPricePercent().compareTo(existing.getMaxPricePercent()) == 0
+                && fee.compareTo(existing.getServiceFeePercent()) == 0;
+        platform.requireResaleAllowed(request.enabled(), request.minPricePercent(), request.maxPricePercent(), fee, unchanged);
         policy.setEnabled(request.enabled());
         policy.setMinPricePercent(request.minPricePercent());
         policy.setMaxPricePercent(request.maxPricePercent());
@@ -65,9 +71,9 @@ public class ResalePolicyService {
         policy.setTicketTypeScope(scope);
         policy.setAllowedTicketTypeIds(ids);
         policy.setTermsVersion(request.termsVersion());
-        if (request.serviceFeePercent() != null) policy.setServiceFeePercent(request.serviceFeePercent());
+        policy.setServiceFeePercent(fee);
         if (request.requireApproval() != null) policy.setRequireApproval(request.requireApproval());
-        ResalePolicy saved = policyRepository.save(policy);
+        ResalePolicy saved = policyRepository.saveAndFlush(policy);
         support.record(eventId, "RESALE", actor, before, ResalePolicyResponse.from(saved), saved.getVersion());
         return ResalePolicyResponse.from(saved);
     }

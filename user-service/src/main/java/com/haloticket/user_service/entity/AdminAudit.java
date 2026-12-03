@@ -30,6 +30,7 @@ public class AdminAudit {
     public static final String CREATE_USER = "CREATE_USER";
     public static final String CHANGE_STATUS = "CHANGE_STATUS";
     public static final String CHANGE_ROLES = "CHANGE_ROLES";
+    public static final String CHANGE_PROFILE = "CHANGE_PROFILE";
 
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)

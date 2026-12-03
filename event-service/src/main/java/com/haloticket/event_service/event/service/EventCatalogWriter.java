@@ -17,6 +17,7 @@ import com.haloticket.event_service.catalogconfig.repository.EventCategoryReposi
 import com.haloticket.event_service.event.repository.EventOrganizerRepository;
 import com.haloticket.event_service.event.repository.EventRepository;
 import com.haloticket.event_service.organizer.authz.OrganizerAccessService;
+import com.haloticket.event_service.organizer.service.OrganizerOperationalStatus;
 import com.haloticket.event_service.organizer.authz.OrganizerPermission;
 import com.haloticket.event_service.organizer.entity.OrganizerMember;
 import com.haloticket.event_service.organizer.model.OrganizerMemberRole;
@@ -420,6 +421,7 @@ public class EventCatalogWriter {
         }
 
         String currentId = OrganizerAccessService.resolvePrimaryOrganizerId(event);
+        requireOperationalOrganizer(currentId);
         EventApprovalStatus approval = event.getEventApprovalStatus();
         boolean established = approval == EventApprovalStatus.APPROVED || approval == EventApprovalStatus.UPDATE_PENDING
                 || isPublished(event);
@@ -432,9 +434,10 @@ public class EventCatalogWriter {
                     .has(OrganizerPermission.ORGANIZER_EVENT_CREATE)) {
                 throw new ResponseStatusException(HttpStatus.FORBIDDEN, "ORGANIZER_ACCESS_DENIED");
             }
-            EventOrganizer existing = eventOrganizerRepository.findById(selectedId)
+            EventOrganizer existing = eventOrganizerRepository.findByIdForUpdate(selectedId)
                     .filter(o -> o.getStatus() != EventOrganizerStatus.REVOKED)
                     .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "ORGANIZER_NOT_FOUND"));
+            OrganizerOperationalStatus.requireOperational(existing);
             clearApplication(event);
             return existing;
         }
@@ -454,6 +457,12 @@ public class EventCatalogWriter {
         }
         if ("PENDING".equalsIgnoreCase(request.getStatus())) validateApplication(event);
         return null;
+    }
+
+    void requireOperationalOrganizer(String organizerId) {
+        if (organizerId != null) {
+            OrganizerOperationalStatus.requireOperational(eventOrganizerRepository.findByIdForUpdate(organizerId).orElse(null));
+        }
     }
 
     void approveOrganizerApplication(Event event) {

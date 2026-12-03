@@ -5,7 +5,9 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestParam;
 
+import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.List;
 
 /** Client Feign gọi payment-service để lấy dữ liệu thanh toán phục vụ báo cáo của quản trị viên. */
 @FeignClient(name = "payment-service", contextId = "paymentReportClient", path = "/api/payments")
@@ -20,4 +22,18 @@ public interface PaymentReportClient {
     @GetMapping("/admin/report-payments")
     ReportPaymentsResponse getReportPayments(@RequestHeader("Authorization") String authorization,
             @RequestParam("from") Instant from, @RequestParam("to") Instant to);
+
+    /** Lấy dữ liệu tài chính chi tiết: thanh toán kèm phương thức, hoàn tiền đã hoàn tất và đối soát đã xác nhận. */
+    @GetMapping("/admin/report-financials")
+    FinancialReportResponse getFinancialReport(@RequestHeader("Authorization") String authorization,
+            @RequestParam("from") Instant from, @RequestParam("to") Instant to);
+
+    record FinancialPaymentItem(String bookingId, String paymentId, Instant confirmedAt, BigDecimal revenue,
+                                String method, String status) {}
+    record RefundFactItem(String refundId, String paymentId, String bookingId, BigDecimal amount, Instant refundedAt) {}
+    record ReconciliationItem(String eventId, Long grossCollected, Long platformFees, Long refunds,
+                              Long heldAmount, Instant confirmedAt) {}
+    record FinancialReportResponse(List<FinancialPaymentItem> payments, List<RefundFactItem> refunds,
+                                   List<ReconciliationItem> reconciliations, long missingTimestampCount,
+                                   long undatedRefundCount) {}
 }

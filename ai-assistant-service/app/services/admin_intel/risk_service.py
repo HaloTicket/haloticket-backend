@@ -18,6 +18,24 @@ log = logging.getLogger("ai.admin.risk")
 
 MAX_QUEUE_EVENTS = 30
 
+RULE_CHECK_LABELS = {
+    "contact_social": "Liên hệ ngoài HaloTicket",
+    "prohibited_goods": "Hàng hóa và dịch vụ cấm kinh doanh",
+    "prohibited_ads": "Hàng hóa cấm quảng cáo",
+    "alcohol_strength": "Quảng cáo rượu có nồng độ cồn cao",
+    "profit_guarantee": "Cam kết lợi nhuận hoặc lãi suất",
+    "overpromise": "Tuyên bố phóng đại",
+}
+
+SIGNAL_CHECK_LABELS = {
+    "organizer_account": "Tuổi tài khoản ban tổ chức",
+    "organizer_ekyc": "Xác minh ban tổ chức",
+    "organizer_history": "Lịch sử kiểm duyệt của ban tổ chức",
+    "price_outlier": "Giá vé bất thường",
+    "near_duplicate": "Trùng lặp nội dung",
+    "schedule": "Thời gian và địa điểm",
+}
+
 
 def _source(authorization: str) -> signals.SignalSource:
     """Dựng nguồn dữ liệu cho các tín hiệu (người dùng, danh sách duyệt, giá theo danh mục) dùng token của admin."""
@@ -44,7 +62,23 @@ def _compute(event: dict, built: dict, authorization: str, ai_state: str, ai_fla
     ruleset = rules.load_rules()
     findings = rules.evaluate(built["texts"], ruleset) if ruleset else None
     results = signals.evaluate(event, built["texts"], _source(authorization))
-    return engine.combine(findings, results, ai_state, ai_flags, ruleset.version if ruleset else None, ai_meta)
+    result = engine.combine(findings, results, ai_state, ai_flags, ruleset.version if ruleset else None, ai_meta)
+    rule_hits = {finding["code"] for finding in findings or []}
+    checks = [
+        {"code": rule.code, "layer": "RULE", "status": "assessed", "weight": 0,
+         "message": RULE_CHECK_LABELS[rule.code]}
+        for rule in (ruleset.rules if ruleset else [])
+        if rule.code in RULE_CHECK_LABELS and rule.code not in rule_hits
+    ]
+    checks.extend(
+        {"code": signal["name"], "layer": "SIGNAL", "status": "assessed", "weight": 0,
+         "message": SIGNAL_CHECK_LABELS[signal["name"]]}
+        for signal in results
+        if signal["status"] == "assessed" and not signal.get("finding") and signal["name"] in SIGNAL_CHECK_LABELS
+    )
+    # Coverage is stored with the assessment, including when the score is reused from cache.
+    result["coverage"]["evaluated_checks"] = checks
+    return result
 
 
 def _run_ai(built: dict, actor: str, invoke: Callable, check_limit: Optional[Callable]) -> tuple:
@@ -102,6 +136,8 @@ def _from_stored(stored: dict) -> dict:
         "reasons": [r.get("message", "") for r in items if r.get("status") != "not_assessed"],
         "ruleset_version": stored["ruleset_version"], "coverage": stored["coverage"], "complete": stored["complete"],
         "assessed_at": stored["assessed_at"], "assessment_id": stored["assessment_id"],
+        "event_id": stored["event_id"], "content_hash": stored["content_hash"], "ai_layer": stored["ai_layer"],
+        "stored": True, "cached": True,
     }
 
 
@@ -145,14 +181,30 @@ def assess(authorization: str, actor: str, event_id: str, *, fallback: Optional[
     return _finish(result, event_id, built, trigger, actor)
 
 
-def ensure_assessments(authorization: str, actor: str, events: list) -> dict:
+def saved_event_assessments(events: list) -> dict:
+    """Đọc điểm hồ sơ đã lưu cho nội dung hiện tại, bỏ qua lượt chấm sơ bộ của hàng đợi."""
+    if not events or not store.configured():
+        return {}
+    by_id = {str(event["id"]): event for event in events}
+    saved = store.latest_assessments(list(by_id), include_queue=False)
+    return {
+        event_id: _from_stored(row)
+        for event_id, row in saved.items()
+        if row["content_hash"] == risk_content.build(by_id[event_id])["hash"]
+    }
+
+
+def ensure_assessments(authorization: str, actor: str, events: list, *, rules_only: bool = False) -> dict:
     """Đánh giá lớp A+B (không gọi mô hình) cho tối đa `MAX_QUEUE_EVENTS` sự kiện; bản đã lưu được dùng lại khi nội dung không đổi.
     Trả `{event_id: đánh giá}`. Sự kiện vượt giới hạn hoặc bị lỗi sẽ không có trong kết quả."""
     out = {}
     for event in events[:MAX_QUEUE_EVENTS]:
         event_id = str(event.get("id"))
         try:
-            out[event_id] = assess(authorization, actor, event_id, run_ai=False, trigger="queue", event=event)
+            if rules_only:
+                out[event_id] = _compute(event, risk_content.build(event), authorization, "skipped", [], {})
+            else:
+                out[event_id] = assess(authorization, actor, event_id, run_ai=False, trigger="queue", event=event)
         except Exception as failure:
             log.warning("Queue assessment of %s failed: %s", event_id, type(failure).__name__)
     return out

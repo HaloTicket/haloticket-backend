@@ -168,9 +168,21 @@ public class ReconciliationService {
      * @throws ResponseStatusException HTTP 404/409/422 khi ticket-service từ chối, HTTP 502 khi không gọi được
      */
     public Map<String, Object> fixStock(String ticketTypeId) {
+        return applyStockFix(ticketTypeId, () -> ticketStockClient.fixStock(token(), ticketTypeId));
+    }
+
+    public Map<String, Object> fixConfirmedStock(String ticketTypeId, int initial, int remaining, int held, long issued) {
+        return applyStockFix(ticketTypeId, () -> ticketStockClient.fixConfirmedStock(token(), ticketTypeId, initial, remaining, held, issued));
+    }
+
+    public Map<String, Object> stockState(String ticketTypeId) {
+        return fromTicketService(() -> ticketStockClient.stockState(token(), ticketTypeId));
+    }
+
+    private Map<String, Object> applyStockFix(String ticketTypeId, java.util.function.Supplier<Map<String, Object>> fix) {
         Map<String, Object> row;
         try {
-            row = ticketStockClient.fixStock(token(), ticketTypeId);
+            row = fix.get();
         } catch (feign.FeignException e) {
             int code = e.status();
             if (code == 404 || code == 409 || code == 422) {
@@ -197,6 +209,14 @@ public class ReconciliationService {
      */
     public ExceptionPage exceptions(PaymentExceptionStatus status, int page, int size) {
         autoResolveIssued();
+        return exceptionPage(status, page, size, true);
+    }
+
+    public ExceptionPage exceptionsForAttention(int size) {
+        return exceptionPage(PaymentExceptionStatus.OPEN, 0, size, false);
+    }
+
+    private ExceptionPage exceptionPage(PaymentExceptionStatus status, int page, int size, boolean enrich) {
         PageRequest request = PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "createdAt").and(Sort.by("id")));
         Page<PaymentException> result = status == null ? exceptionRepository.findAll(request)
                 : exceptionRepository.findByStatus(status, request);
@@ -204,7 +224,7 @@ public class ReconciliationService {
                         result.getContent().stream().map(PaymentException::getBookingId).distinct().toList())
                 .stream().collect(Collectors.toMap(Booking::getId, Booking::getBookingCode, (a, b) -> a));
         List<ExceptionItem> items = result.getContent().stream().map(e -> toItem(e, codes.get(e.getBookingId()))).toList();
-        return new ExceptionPage(details == null ? items : details.exceptionItems(items), result.getTotalElements(), page, size);
+        return new ExceptionPage(!enrich || details == null ? items : details.exceptionItems(items), result.getTotalElements(), page, size);
     }
 
     /**

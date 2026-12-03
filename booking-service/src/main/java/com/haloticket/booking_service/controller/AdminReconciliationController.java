@@ -17,7 +17,9 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.util.Locale;
+import java.util.List;
 import java.util.Map;
+import java.time.LocalDateTime;
 
 /**
  * API quản trị đối soát đơn hàng (chỉ ROLE_ADMIN). Các dòng dữ liệu chứa tên, email và số điện thoại
@@ -69,6 +71,17 @@ public class AdminReconciliationController {
         return reconciliationService.exceptions(filter, page, size);
     }
 
+    public record AttentionException(String id, String bookingId, String bookingCode, String paymentId,
+                                     String kind, String status, Double amount, LocalDateTime createdAt) {}
+
+    @GetMapping("/exceptions/attention")
+    public Map<String, List<AttentionException>> attentionExceptions() {
+        var page = reconciliationService.exceptionsForAttention(MAX_PAGE_SIZE);
+        return Map.of("items", page.items().stream().map(item -> new AttentionException(
+                item.id(), item.bookingId(), item.bookingCode(), item.paymentId(),
+                item.kind(), item.status(), item.amount(), item.createdAt())).toList());
+    }
+
     /**
      * Đánh dấu một ngoại lệ thanh toán đã được xử lý, kèm ghi chú và việc hoàn tiền thủ công.
      * Quản trị viên được lấy từ subject của JWT, không có thì ghi {@code unknown}.
@@ -95,6 +108,17 @@ public class AdminReconciliationController {
     @PostMapping("/stock/{ticketTypeId}/fix")
     public Map<String, Object> fixStock(@PathVariable String ticketTypeId) {
         return reconciliationService.fixStock(ticketTypeId);
+    }
+
+    @PostMapping("/stock/{ticketTypeId}/fix-confirmed")
+    public Map<String, Object> fixConfirmedStock(@PathVariable String ticketTypeId,
+            @RequestParam int initial, @RequestParam int remaining, @RequestParam int held, @RequestParam long issued) {
+        return reconciliationService.fixConfirmedStock(ticketTypeId, initial, remaining, held, issued);
+    }
+
+    @GetMapping("/stock/{ticketTypeId}/verification")
+    public Map<String, Object> verifyStock(@PathVariable String ticketTypeId) {
+        return reconciliationService.stockState(ticketTypeId);
     }
 
     /** Liệt kê các loại vé có số tồn kho lệch so với số vé đã phát hành. */

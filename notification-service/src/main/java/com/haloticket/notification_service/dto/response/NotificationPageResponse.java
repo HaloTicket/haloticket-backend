@@ -5,7 +5,7 @@ import com.haloticket.notification_service.enums.InboxCategory;
 import java.util.List;
 import java.util.Map;
 
-/** Paginated notification inbox response with unread badge count and per-category totals. */
+/** Phản hồi phân trang hộp thư thông báo kèm số chưa đọc và tổng theo từng danh mục. */
 public record NotificationPageResponse(
         List<NotificationResponse> items,
         int page,

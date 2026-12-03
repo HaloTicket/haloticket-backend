@@ -7,8 +7,8 @@ import org.springframework.stereotype.Component;
 import java.util.Locale;
 
 /**
- * Classifies notification types (including legacy records without an explicit {@code inboxCategory})
- * into {@link InboxCategory} and builds equivalent MongoDB query criteria.
+ * Phân loại các loại thông báo (kể cả bản ghi cũ chưa có trường {@code inboxCategory})
+ * vào {@link InboxCategory} và dựng điều kiện truy vấn MongoDB tương ứng.
  */
 @Component
 public class NotificationCategoryResolver {

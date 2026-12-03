@@ -17,6 +17,7 @@ import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.format.annotation.DateTimeFormat;
 
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
 
@@ -28,6 +29,7 @@ import java.util.Map;
 @RequestMapping("/api/payouts")
 @RequiredArgsConstructor
 public class PayoutController {
+    private static final ZoneId PAYOUT_TIME_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
 
     private final PayoutService payoutService;
     private final PayoutReconciliationRepository reconciliationRepository;
@@ -52,8 +54,8 @@ public class PayoutController {
      * @return danh sách yêu cầu chi trả
      */
     @GetMapping("/admin/all")
-    public ResponseEntity<List<PayoutResponse>> getAllAdminPayouts() {
-        return ResponseEntity.ok(payoutService.getAllAdminPayouts());
+    public ResponseEntity<List<PayoutResponse>> getAllAdminPayouts(@RequestHeader("Authorization") String authorization) {
+        return ResponseEntity.ok(payoutService.getAllAdminPayouts(authorization));
     }
 
     /**
@@ -167,28 +169,26 @@ public class PayoutController {
      * @throws ResponseStatusException HTTP 404 khi không có yêu cầu
      */
     @GetMapping("/admin/{id}")
-    public ResponseEntity<AdminPayoutDetail> getAdminDetail(@PathVariable String id) {
-        var payout = payoutRepository.findById(id).orElseThrow(() -> new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND));
-        String eventName = eventServiceClient.getAllEvents().stream().filter(event -> payout.getEventId().equals(event.getId()))
-                .map(com.haloticket.payment_service.dto.response.EventFinanceSource::getTitle).findFirst().orElse(null);
+    public ResponseEntity<AdminPayoutDetail> getAdminDetail(@PathVariable String id,
+            @RequestHeader("Authorization") String authorization) {
+        PayoutResponse payout = payoutService.getAdminPayout(id, authorization);
         boolean accountVerified = payoutAccountRepository.findByOrganizerUserId(payout.getOrganizerUserId())
                 .map(account -> Boolean.TRUE.equals(account.getIsVerified())).orElse(false);
-        PayoutResponse payoutResponse = payoutService.getAllAdminPayouts().stream().filter(p -> p.getId().equals(id)).findFirst().orElseThrow();
         List<String> actions = switch (payout.getStatus()) {
             case PENDING -> List.of("APPROVE", "REJECT", "DISPUTE");
             case APPROVED -> List.of("RECORD_TRANSFER");
             case PROCESSING -> List.of("RECORD_TRANSFER");
             default -> List.of();
         };
-        return ResponseEntity.ok(new AdminPayoutDetail(payout.getId(), payout.getEventId(), eventName, payout.getOrganizerUserId(),
-                payout.getStatus(), payout.getRequestType(), payout.getGrossAmount(), payout.getPlatformFee(), payout.getNetAmount(),
-                new AccountSnapshot(payout.getAccountHolderSnapshot(), payout.getAccountNumberSnapshot(), payout.getBankNameSnapshot()),
-                accountVerified, payout.getPublicReason(),
-                payout.getTransferReference(), payout.getTransferReceiptUrl(), payout.getCreatedAt(), payout.getUpdatedAt(),
-                payout.getTransferredAt(), actions, payoutResponse.getTimeline(), payoutResponse.getAdvanceRateSnapshot(),
-                payoutResponse.getPolicyVersionSnapshot(), payoutResponse.getPolicyScopeSnapshot(), payoutResponse.getAvailableAmountSnapshot(),
-                payoutResponse.getAdvanceBaseSnapshot(), payoutResponse.getAdvanceLimitSnapshot(), payoutResponse.getPaidAmountSnapshot(),
-                payoutResponse.getReservedAmountSnapshot()));
+        return ResponseEntity.ok(new AdminPayoutDetail(payout.getId(), payout.getEventId(), payout.getEventName(),
+                payout.getOrganizerUserId(), payout.getOrganizerName(), payout.getStatus(), payout.getRequestType(),
+                payout.getGrossAmount(), payout.getPlatformFee(), payout.getNetAmount(),
+                new AccountSnapshot(payout.getAccountHolderSnapshot(), payout.getMaskedAccountNumber(), payout.getBankNameSnapshot()),
+                accountVerified, payout.getPublicReason(), payout.getTransferReference(), payout.getReceiptUrl(),
+                payout.getCreatedAt(), payout.getUpdatedAt(), payout.getTransferredAt(), actions, payout.getTimeline(),
+                payout.getAdvanceRateSnapshot(), payout.getPolicyVersionSnapshot(), payout.getPolicyScopeSnapshot(),
+                payout.getAvailableAmountSnapshot(), payout.getAdvanceBaseSnapshot(), payout.getAdvanceLimitSnapshot(),
+                payout.getPaidAmountSnapshot(), payout.getReservedAmountSnapshot()));
     }
 
     /**
@@ -216,7 +216,7 @@ public class PayoutController {
         try {
             if (body != null && body.get("transferredAt") != null) {
                 String value = body.get("transferredAt");
-                try { transferredAt = java.time.OffsetDateTime.parse(value).toLocalDateTime(); }
+                try { transferredAt = java.time.OffsetDateTime.parse(value).atZoneSameInstant(PAYOUT_TIME_ZONE).toLocalDateTime(); }
                 catch (java.time.format.DateTimeParseException noOffset) { transferredAt = java.time.LocalDateTime.parse(value); }
             }
         }
@@ -412,7 +412,7 @@ public class PayoutController {
     /** Nội dung yêu cầu báo giá: sự kiện, loại chi trả và số tiền yêu cầu. */
     public record QuoteRequest(String eventId, String type, Long requestedAmount) {}
     /** Chi tiết yêu cầu chi trả cho admin, gồm số tiền, ảnh chụp tài khoản, các thao tác được phép, dòng thời gian và các ảnh chụp chính sách. */
-    public record AdminPayoutDetail(String id, String eventId, String eventName, String organizerUserId,
+    public record AdminPayoutDetail(String id, String eventId, String eventName, String organizerUserId, String organizerName,
             com.haloticket.payment_service.enums.PayoutStatus status, String requestType, Double grossAmount,
             Double platformFee, Double netAmount, AccountSnapshot accountSnapshot, Boolean accountVerified,
             String publicReason, String transferReference, String receiptUrl, java.time.LocalDateTime createdAt,

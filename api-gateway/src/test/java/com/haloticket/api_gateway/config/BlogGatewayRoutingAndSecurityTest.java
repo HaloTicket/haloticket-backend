@@ -5,6 +5,7 @@ import org.springframework.boot.env.YamlPropertySourceLoader;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Import;
 import org.springframework.core.env.PropertySource;
 import org.springframework.core.env.StandardEnvironment;
 import org.springframework.core.io.ClassPathResource;
@@ -79,6 +80,7 @@ class BlogGatewayRoutingAndSecurityTest {
                 "/api/admin/blog/media/m1/url",
                 "/api/admin/blog/moderation",
                 "/api/admin/blog/moderation/r1/approve",
+                "/api/admin/blog/moderation/r1/risk",
                 "/api/admin/blog/categories",
                 "/api/admin/blog/categories/c1",
                 "/api/admin/blog/tags",
@@ -128,13 +130,25 @@ class BlogGatewayRoutingAndSecurityTest {
 
             // Admin yêu cầu ROLE_ADMIN ở gateway
             for (String path : List.of("/api/admin/blog/posts", "/api/admin/blog/media", "/api/admin/blog/moderation",
-                    "/api/admin/blog/moderation/r1/approve", "/api/admin/blog/categories", "/api/admin/blog/tags")) {
+                    "/api/admin/blog/moderation/r1/approve", "/api/admin/blog/moderation/r1/risk",
+                    "/api/admin/blog/categories", "/api/admin/blog/tags")) {
                 assertThat(status(client, HttpMethod.GET, path, "")).isEqualTo(401);
                 assertThat(status(client, HttpMethod.GET, path, "customer")).isEqualTo(403);
                 assertThat(status(client, HttpMethod.POST, path, "customer")).isEqualTo(403);
                 assertThat(status(client, HttpMethod.GET, path, "admin")).isEqualTo(200);
                 assertThat(status(client, HttpMethod.POST, path, "admin")).isEqualTo(200);
+                assertThat(status(client, HttpMethod.POST, path, "admin-pending")).isEqualTo(403);
+                assertThat(status(client, HttpMethod.POST, path, "admin-suspended")).isEqualTo(403);
             }
+        }
+    }
+
+    @Test
+    void blogRiskScannerIsNotExposedOnTheGateway() {
+        try (var context = new AnnotationConfigApplicationContext(
+                TestConfiguration.class, Downstream.class, InternalPathBlockFilter.class)) {
+            WebTestClient client = WebTestClient.bindToApplicationContext(context).build();
+            assertThat(status(client, HttpMethod.POST, "/internal/blog-content-scan", "admin")).isEqualTo(404);
         }
     }
 
@@ -148,18 +162,20 @@ class BlogGatewayRoutingAndSecurityTest {
     @Configuration
     @EnableWebFlux
     @EnableWebFluxSecurity
+    @Import(AdminAccessTestProvider.class)
     static class TestConfiguration {
         @Bean
-        SecurityWebFilterChain security(ServerHttpSecurity http) {
+        SecurityWebFilterChain security(ServerHttpSecurity http, AdminAccessTestProvider provider) {
             var config = new SecurityConfig() {
                 @Override
                 ReactiveJwtDecoder jwtDecoder() {
                     return value -> Mono.just(Jwt.withTokenValue(value).header("alg", "none").subject("test")
-                            .claim("roles", "admin".equals(value) ? List.of("ROLE_USER", "ROLE_ADMIN") : List.of("ROLE_USER"))
+                            .claim("roles", value.startsWith("admin") ? List.of("ROLE_USER", "ROLE_ADMIN") : List.of("ROLE_USER"))
                             .build());
                 }
             };
             ReflectionTestUtils.setField(config, "allowedOrigins", "http://localhost:5173");
+            provider.configure(config);
             return config.springSecurityFilterChain(http);
         }
     }

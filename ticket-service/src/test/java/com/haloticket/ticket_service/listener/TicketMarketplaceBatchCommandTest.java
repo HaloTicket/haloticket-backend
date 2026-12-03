@@ -81,12 +81,17 @@ class TicketMarketplaceBatchCommandTest {
     @Test
     void resaleRetainsExhaustedGiftCountAcrossOwnershipTransfer() {
         Fixture fixture = new Fixture();
+        fixture.first.setBookingId("primary-booking");
         fixture.first.setGiftTransferCount(3);
         fixture.second.setGiftTransferCount(2);
         fixture.listener.lock(fixture.lockCommand().replace("GIFT", "RESALE"));
-        fixture.listener.transfer(fixture.transferCommand().replace("GIFT", "RESALE"));
+        fixture.listener.transfer(fixture.transferCommand().replace("GIFT", "RESALE")
+                .replace("\"purpose\"", "\"purchaseReference\":\"RSL-transaction\",\"purpose\""));
         assertThat(fixture.first.getOwnerId()).isEqualTo("recipient");
         assertThat(fixture.first.getAcquisitionType()).isEqualTo("RESALE");
+        assertThat(fixture.first.getBookingId()).isEqualTo("primary-booking");
+        assertThat(com.haloticket.ticket_service.dto.response.OwnedTicketResponse.from(fixture.first).bookingId())
+                .isEqualTo("RSL-transaction");
         assertThat(fixture.first.getGiftTransferCount()).isEqualTo(3);
         assertThat(fixture.second.getGiftTransferCount()).isEqualTo(2);
         fixture.listener.lock("{\"operationId\":\"after-resale-gift\",\"ticketId\":\"t1\",\"sellerId\":\"recipient\",\"purpose\":\"GIFT\"}");

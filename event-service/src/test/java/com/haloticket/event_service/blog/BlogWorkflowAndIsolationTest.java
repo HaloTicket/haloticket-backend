@@ -7,7 +7,11 @@ import com.haloticket.event_service.blog.entity.BlogAuxiliary.Media;
 import com.haloticket.event_service.blog.entity.BlogTaxonomy.Category;
 import com.haloticket.event_service.blog.entity.BlogTaxonomy.Tag;
 import com.haloticket.event_service.blog.model.BlogModel.MediaStatus;
+import com.haloticket.event_service.blog.model.BlogModel.RiskStatus;
 import com.haloticket.event_service.blog.repository.*;
+import com.haloticket.event_service.blog.service.BlogRiskScanClient;
+import com.haloticket.event_service.blog.service.BlogRiskService;
+import com.haloticket.event_service.blog.service.BlogRiskWorker;
 import com.haloticket.event_service.shared.client.UserServiceClient;
 import com.haloticket.event_service.bootstrap.DataInitializer;
 import com.haloticket.event_service.shared.config.DatabaseSchemaInitializer;
@@ -40,6 +44,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -49,6 +54,7 @@ import java.util.concurrent.Future;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
@@ -75,6 +81,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "blog.cache.enabled=false",
         "interaction.mongo.initialize=false",
         "blog.notification.outbox-poll-ms=600000",
+        "blog.risk.worker-enabled=false",
         "spring.kafka.bootstrap-servers=127.0.0.1:1",
         "spring.kafka.listener.auto-startup=false",
         "spring.security.oauth2.resourceserver.jwt.issuer-uri=https://issuer.example",
@@ -99,11 +106,17 @@ class BlogWorkflowAndIsolationTest {
     @Autowired BlogCategoryRepository categories;
     @Autowired BlogTagRepository tags;
     @Autowired BlogMediaRepository media;
+    @Autowired BlogRiskRepository risks;
+    @Autowired BlogRiskAttemptRepository riskAttempts;
+    @Autowired BlogNotificationOutboxRepository notificationOutbox;
+    @Autowired BlogRiskWorker riskWorker;
+    @Autowired BlogRiskService riskJobs;
 
     @MockitoBean DataInitializer dataInitializer;
     @MockitoBean DatabaseSchemaInitializer schemaInitializer;
     @MockitoBean UserServiceClient users;
     @MockitoBean UserInternalServiceClient userInternalClient;
+    @MockitoBean BlogRiskScanClient riskScanner;
 
     String catMusicId;
     String catNewsId;
@@ -117,6 +130,9 @@ class BlogWorkflowAndIsolationTest {
 
     @BeforeEach
     void setUp() {
+        riskAttempts.deleteAll();
+        risks.deleteAll();
+        notificationOutbox.deleteAll();
         logs.deleteAll();
         revisionTags.deleteAll();
         revisionEvents.deleteAll();
@@ -679,6 +695,78 @@ class BlogWorkflowAndIsolationTest {
     }
 
     @Test
+    void multiProfileOwnerCanSaveDraftAcrossOwnedProfilesWithoutFalse422WhileForeignEventRemainsBlocked() throws Exception {
+        EventOrganizer firstOrg = organizers.save(EventOrganizer.builder()
+                .userId("u-org-a")
+                .name("BTC Hoàng Hôn")
+                .build());
+        organizationMembers.save(OrganizerMember.builder().organizerId(firstOrg.getId())
+                .userId("u-org-a").role(OrganizerMemberRole.OWNER).build());
+        EventOrganizer secondOrg = organizers.save(EventOrganizer.builder()
+                .userId("u-org-a")
+                .name("BTC Bình Minh")
+                .build());
+        organizationMembers.save(OrganizerMember.builder().organizerId(secondOrg.getId())
+                .userId("u-org-a").role(OrganizerMemberRole.OWNER).build());
+        Event secondEvent = events.save(Event.builder()
+                .title("Sự kiện Bình Minh")
+                .eventStatus(EventStatus.LIVE)
+                .organizers(List.of(secondOrg))
+                .build());
+
+        EventOrganizer foreignOrg = organizers.save(EventOrganizer.builder()
+                .userId("u-org-other")
+                .name("BTC Ngoài Hệ Thống")
+                .build());
+        Event foreignEvent = events.save(Event.builder()
+                .title("Sự kiện Ngoài")
+                .eventStatus(EventStatus.LIVE)
+                .organizers(List.of(foreignOrg))
+                .build());
+        assignments.save(StaffAssignment.builder()
+                .event(foreignEvent)
+                .userId("u-org-a")
+                .role(StaffRole.ADMIN)
+                .status(StaffAssignmentStatus.ACTIVE)
+                .build());
+
+        JsonNode created = performJson(as(post("/api/organizer/blog/posts")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(Map.of(
+                        "title", "Bài đăng chéo hồ sơ",
+                        "excerpt", "Mô tả",
+                        "content", doc("Nội dung ban đầu"),
+                        "organizerProfileId", firstOrg.getId()
+                ))), "org-a"), 201);
+        String postId = created.at("/data/id").asText();
+        String revId = created.at("/data/latestRevision/id").asText();
+        long version = created.at("/data/latestRevision/version").asLong();
+
+        // Chủ sở hữu quản lý cả firstOrg và secondOrg -> lưu nháp gắn sự kiện của secondOrg phải thành công (200)
+        performJson(as(patch("/api/organizer/blog/posts/" + postId + "/draft")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(Map.of(
+                        "expectedRevisionId", revId,
+                        "expectedVersion", version,
+                        "title", "Bài đăng chéo hồ sơ đã cập nhật",
+                        "organizerProfileId", firstOrg.getId(),
+                        "relatedEventIds", List.of(secondEvent.getId())
+                ))), "org-a"), 200);
+
+        // Thành viên sự kiện ngoài (không quản lý foreignOrg) không được gán sự kiện ngoài vào hồ sơ firstOrg của mình
+        mvc.perform(as(post("/api/organizer/blog/posts")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(Map.of(
+                        "title", "Bài gán sai BTC",
+                        "content", doc("Nội dung"),
+                        "organizerProfileId", firstOrg.getId(),
+                        "relatedEventIds", List.of(foreignEvent.getId())
+                ))), "org-a"))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.data.code").value("BLOG_FIELD_INVALID"));
+    }
+
+    @Test
     void organizerCanCreateOrReuseTagButCustomerCannot() throws Exception {
         String path = "/api/organizer/blog/tags";
         String body = json.writeValueAsString(Map.of("name", "Nhạc Indie"));
@@ -726,6 +814,216 @@ class BlogWorkflowAndIsolationTest {
         }
         mvc.perform(get("/api/blog/posts")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.featured.length()").value(2));
+    }
+
+    @Test
+    void scoresOnlySubmittedRevisionsAndRequiresAuditedHighRiskApproval() throws Exception {
+        JsonNode draft = organizerDraft("Bài cần kiểm tra");
+        String postId = draft.path("id").asText();
+        String revisionId = draft.at("/latestRevision/id").asText();
+        String riskPath = "/api/admin/blog/moderation/" + revisionId + "/risk";
+        assertThat(risks.findById(revisionId)).isEmpty();
+        mvc.perform(as(get(riskPath), "admin-1")).andExpect(status().isNotFound());
+        mvc.perform(as(post(riskPath), "admin-1")).andExpect(status().isNotFound());
+
+        JsonNode pending = submitOrganizerDraft(draft);
+        mvc.perform(as(get(riskPath), "org-a")).andExpect(status().isForbidden());
+        mvc.perform(as(post(riskPath), "org-a")).andExpect(status().isForbidden());
+        mvc.perform(as(get(riskPath), "admin-1")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("QUEUED"));
+        mvc.perform(as(post(riskPath), "admin-1")).andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.data.status").value("QUEUED"));
+
+        when(riskScanner.scan(anyString())).thenReturn(riskResult("HIGH", 85, false));
+        riskWorker.runOne();
+        mvc.perform(as(get(riskPath), "admin-1")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.revisionId").value(revisionId))
+                .andExpect(jsonPath("$.data.status").value("COMPLETE"))
+                .andExpect(jsonPath("$.data.risk_score").value(85))
+                .andExpect(jsonPath("$.data.complete").value(false))
+                .andExpect(jsonPath("$.data.stored").value(true))
+                .andExpect(jsonPath("$.data.evaluated_checks[0].code").value("blog_suspicious_link"))
+                .andExpect(jsonPath("$.data.evaluated_checks[0].weight").value(0))
+                .andExpect(jsonPath("$.data.coverage.ai").value("failed"));
+
+        mvc.perform(as(get("/api/admin/blog/moderation").param("riskLevel", "HIGH").param("sort", "risk"), "admin-1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.content[0].risk.risk_level").value("HIGH"))
+                .andExpect(jsonPath("$.data.content[0].risk.coverage").doesNotExist());
+        mvc.perform(as(get("/api/admin/blog/posts").param("riskStatus", "COMPLETE"), "admin-1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.totalElements").value(1))
+                .andExpect(jsonPath("$.data.content[0].risk.revisionId").value(revisionId));
+
+        mvc.perform(as(post(riskPath), "admin-1")).andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.data.status").value("QUEUED"))
+                .andExpect(jsonPath("$.data.risk_level").value("HIGH"));
+        String approval = "/api/admin/blog/moderation/" + revisionId + "/approve";
+        long version = pending.at("/latestRevision/version").asLong();
+        for (Map<String, Object> request : List.<Map<String, Object>>of(Map.of("expectedVersion", version),
+                Map.of("expectedVersion", version, "confirmHighRisk", true, "overrideReason", " "),
+                Map.of("expectedVersion", version, "confirmHighRisk", "true", "overrideReason", "Reviewed"),
+                Map.of("expectedVersion", version, "confirmHighRisk", true, "overrideReason", 123))) {
+            mvc.perform(as(post(approval).contentType(MediaType.APPLICATION_JSON)
+                    .content(json.writeValueAsString(request)), "admin-1"))
+                    .andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.data.code").value("BLOG_HIGH_RISK_CONFIRMATION_REQUIRED"));
+        }
+        JsonNode approved = performJson(as(post(approval).contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(Map.of("expectedVersion", version, "confirmHighRisk", true,
+                        "overrideReason", "Đã kiểm tra nội dung thủ công"))), "admin-1"), 200).path("data");
+        assertThat(approved.path("publishedRevisionId").asText()).isEqualTo(revisionId);
+        riskWorker.runOne();
+        var alert = notificationOutbox.findAll().stream().filter(event -> "BLOG_RISK_HIGH".equals(event.getEventType())).toList();
+        assertThat(alert).hasSize(1);
+        JsonNode alertPayload = json.readTree(alert.getFirst().getPayload());
+        assertThat(alertPayload.path("recipientUserId").asText()).isEqualTo("ADMIN");
+        assertThat(alertPayload.path("deepLink").asText()).isEqualTo("/admin/blog/moderation/" + revisionId);
+        assertThat(riskAttempts.count()).isEqualTo(2);
+
+        JsonNode edit = performJson(as(patch("/api/organizer/blog/posts/" + postId + "/draft").contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(Map.of("expectedRevisionId", revisionId,
+                        "expectedVersion", approved.at("/latestRevision/version").asLong(),
+                        "title", "Phiên bản nháp mới"))), "org-a"), 200).path("data");
+        mvc.perform(as(get("/api/admin/blog/moderation/" + revisionId), "admin-1")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.revision.id").value(revisionId))
+                .andExpect(jsonPath("$.data.revision.status").value("APPROVED"))
+                .andExpect(jsonPath("$.data.post.latestRevision.id").value(edit.at("/latestRevision/id").asText()));
+        mvc.perform(as(get(riskPath), "admin-1")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.revisionId").value(revisionId))
+                .andExpect(jsonPath("$.data.risk_score").value(85));
+        JsonNode adminAudit = performJson(as(get("/api/admin/blog/posts/" + postId + "/audit"), "admin-1"), 200).path("data");
+        assertThat(adminAudit.valueStream().filter(row -> "APPROVE".equals(row.path("action").asText()))
+                .map(row -> row.path("overrideReason").asText())).containsExactly("Đã kiểm tra nội dung thủ công");
+        assertThat(adminAudit.valueStream().filter(row -> "RISK_COMPLETED".equals(row.path("action").asText()))
+                .map(row -> row.path("riskScore").asInt())).containsExactly(85, 85);
+        JsonNode organizerAudit = performJson(as(get("/api/organizer/blog/posts/" + postId + "/audit"), "org-a"), 200).path("data");
+        assertThat(organizerAudit.valueStream()).noneMatch(row -> row.path("action").asText().startsWith("RISK_")
+                || row.has("overrideReason") || row.has("riskScore"));
+    }
+
+    @Test
+    void retriesReuseInputAndAdminRechecksUseCurrentLinkedFacts() throws Exception {
+        Event event = events.findById(eventLiveId).orElseThrow();
+        event.setLocationName("a".repeat(501));
+        event.setAddress("b".repeat(1_001));
+        events.save(event);
+        JsonNode draft = organizerDraft("Bài gửi kiểm tra lại");
+        String revisionId = draft.at("/latestRevision/id").asText();
+        JsonNode pending = submitOrganizerDraft(draft);
+        String riskPath = "/api/admin/blog/moderation/" + revisionId + "/risk";
+        assertThat(riskJobs.claim(draft.path("id").asText(), revisionId, 90)).isNotNull();
+        setScanDue(revisionId);
+        riskWorker.runOne();
+        mvc.perform(as(get(riskPath), "admin-1")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("QUEUED"))
+                .andExpect(jsonPath("$.data.errorCode").value("SCAN_LEASE_EXPIRED"));
+
+        event = events.findById(eventLiveId).orElseThrow();
+        event.setTitle("Tên sự kiện sau khi gửi bài");
+        events.save(event);
+        when(riskScanner.scan(anyString())).thenReturn(json.readTree("{}"));
+        for (int index = 0; index < 2; index++) {
+            setScanDue(revisionId);
+            riskWorker.runOne();
+        }
+        mvc.perform(as(get(riskPath), "admin-1")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("FAILED"))
+                .andExpect(jsonPath("$.data.errorCode").value("SCAN_INVALID_RESPONSE"))
+                .andExpect(jsonPath("$.data.risk_score").doesNotExist());
+        assertThat(riskAttempts.findAll()).hasSize(3).allMatch(attempt -> attempt.getStatus() == RiskStatus.FAILED);
+
+        mvc.perform(as(post("/api/admin/blog/posts/" + draft.path("id").asText() + "/taxonomy/detach")
+                .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(Map.of(
+                        "expectedRevisionId", revisionId, "expectedVersion", pending.at("/latestRevision/version").asLong(),
+                        "category", false, "tags", true))), "admin-1")).andExpect(status().isOk());
+        mvc.perform(as(post(riskPath), "admin-1")).andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.data.status").value("QUEUED"));
+        when(riskScanner.scan(anyString())).thenReturn(riskResult("LOW", 0, true));
+        riskWorker.runOne();
+        var inputCaptor = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(riskScanner, org.mockito.Mockito.times(3)).scan(inputCaptor.capture());
+        List<String> inputs = inputCaptor.getAllValues();
+        assertThat(inputs.get(0)).isEqualTo(inputs.get(1)).isNotEqualTo(inputs.get(2));
+        JsonNode input = json.readTree(inputs.getFirst());
+        assertThat(input.path("revisionId").asText()).isEqualTo(revisionId);
+        assertThat(input.at("/events/0/title").asText()).isEqualTo("Đêm nhạc Live");
+        assertThat(input.at("/events/0/locationName").isNull()).isTrue();
+        assertThat(input.at("/events/0/address").isNull()).isTrue();
+        assertThat(input.at("/tags/0").asText()).isEqualTo("Live Show");
+        assertThat(input.at("/content/type").asText()).isEqualTo("doc");
+        JsonNode recheckInput = json.readTree(inputs.getLast());
+        assertThat(recheckInput.at("/events/0/title").asText()).isEqualTo("Tên sự kiện sau khi gửi bài");
+        assertThat(recheckInput.path("tags").isEmpty()).isTrue();
+        assertThat(recheckInput.path("content")).isEqualTo(input.path("content"));
+        mvc.perform(as(get(riskPath), "admin-1")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("COMPLETE"))
+                .andExpect(jsonPath("$.data.risk_score").value(0));
+        assertThat(riskAttempts.findByRevisionIdAndAttemptNumber(revisionId, 1).orElseThrow().getScanInput())
+                .isEqualTo(inputs.getFirst());
+        assertThat(riskAttempts.count()).isEqualTo(4);
+    }
+
+    @Test
+    void riskSortAndFiltersApplyBeforeAdminPagination() throws Exception {
+        JsonNode high = submitOrganizerDraft(organizerDraft("Bài điểm cao"));
+        when(riskScanner.scan(anyString())).thenReturn(riskResult("HIGH", 82, true));
+        riskWorker.runOne();
+        JsonNode low = submitOrganizerDraft(organizerDraft("Bài điểm thấp"));
+        when(riskScanner.scan(anyString())).thenReturn(riskResult("LOW", 17, true));
+        riskWorker.runOne();
+        JsonNode queued = submitOrganizerDraft(organizerDraft("Bài đang chờ"));
+        for (boolean descending : List.of(false, true)) {
+            mvc.perform(as(get("/api/admin/blog/moderation").param("sort", "risk")
+                    .param("direction", descending ? "desc" : "asc").param("page", "0").param("size", "1"), "admin-1"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.totalElements").value(3))
+                    .andExpect(jsonPath("$.data.content[0].revisionId").value((descending ? high : low).at("/latestRevision/id").asText()));
+            mvc.perform(as(get("/api/admin/blog/moderation").param("sort", "risk")
+                    .param("direction", descending ? "desc" : "asc").param("page", "2").param("size", "1"), "admin-1"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.content[0].revisionId").value(queued.at("/latestRevision/id").asText()));
+        }
+        mvc.perform(as(get("/api/admin/blog/moderation").param("riskStatus", "QUEUED").param("size", "1"), "admin-1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.totalElements").value(1))
+                .andExpect(jsonPath("$.data.content[0].revisionId").value(queued.at("/latestRevision/id").asText()));
+        mvc.perform(as(get("/api/admin/blog/posts").param("sort", "risk").param("direction", "asc").param("size", "1"), "admin-1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.totalElements").value(3))
+                .andExpect(jsonPath("$.data.content[0].risk.revisionId").value(low.at("/latestRevision/id").asText()));
+        mvc.perform(as(get("/api/admin/blog/posts").param("sort", "risk").param("direction", "desc").param("size", "1"), "admin-1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content[0].risk.revisionId").value(high.at("/latestRevision/id").asText()));
+    }
+
+    private JsonNode riskResult(String level, int score, boolean fullCoverage) {
+        String ai = fullCoverage ? "ran" : "failed";
+        var result = json.createObjectNode().put("risk_level", level).put("risk_score", score)
+                .put("complete", fullCoverage).put("ruleset_version", "5").put("ai_layer", ai);
+        result.putObject("coverage").put("ai", ai);
+        result.putArray("reason_items");
+        result.putArray("reasons");
+        result.putArray("evaluated_checks").addObject()
+                .put("code", "blog_suspicious_link").put("layer", "SIGNAL")
+                .put("status", "assessed").put("weight", 0).put("message", "Liên kết đáng ngờ");
+        return result;
+    }
+
+    private void setScanDue(String revisionId) {
+        var risk = risks.findById(revisionId).orElseThrow();
+        risk.setDueAt(Instant.now().minusSeconds(1));
+        risks.save(risk);
+    }
+
+    private JsonNode organizerDraft(String title) throws Exception {
+        return performJson(as(post("/api/organizer/blog/posts").contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(Map.of("title", title, "excerpt", "Mô tả",
+                        "content", doc("Nội dung bài kiểm tra"), "tagIds", List.of(tagLiveId),
+                        "relatedEventIds", List.of(eventLiveId)))), "org-a"), 201).path("data");
+    }
+
+    private JsonNode submitOrganizerDraft(JsonNode draft) throws Exception {
+        return performJson(as(post("/api/organizer/blog/posts/" + draft.path("id").asText() + "/submit")
+                .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(Map.of(
+                        "expectedRevisionId", draft.at("/latestRevision/id").asText(),
+                        "expectedVersion", draft.at("/latestRevision/version").asLong()))), "org-a"), 200).path("data");
     }
 
     private JsonNode performJson(MockHttpServletRequestBuilder request, int expectedStatus) throws Exception {

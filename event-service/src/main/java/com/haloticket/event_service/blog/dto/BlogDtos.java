@@ -1,6 +1,9 @@
 package com.haloticket.event_service.blog.dto;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
+import com.haloticket.event_service.blog.model.BlogModel.RiskLevel;
+import com.haloticket.event_service.blog.model.BlogModel.RiskStatus;
 
 import java.time.Instant;
 import java.util.List;
@@ -75,19 +78,37 @@ public final class BlogDtos {
                              String publishedRevisionId, Revision latestRevision, Revision publishedRevision,
                              long viewCount, boolean featured, Integer featuredOrder, Instant publishedAt,
                              Instant createdAt, Instant updatedAt, boolean hasPendingRevision,
-                             Map<String, String> media, Author author, String organizerProfileId) {}
+                             Map<String, String> media, Author author, String organizerProfileId, RiskSummary risk) {
+        public ManagePost withRisk(RiskSummary summary) {
+            return new ManagePost(id, slug, status, authorType, authorId, organizerId, publishedRevisionId, latestRevision,
+                    publishedRevision, viewCount, featured, featuredOrder, publishedAt, createdAt, updatedAt, hasPendingRevision,
+                    media, author, organizerProfileId, summary);
+        }
+    }
 
     /** Một dòng lịch sử kiểm duyệt / thay đổi trạng thái. */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record AuditEntry(String id, String postId, String revisionId, String action, String previousStatus,
-                             String newStatus, String performedBy, String reason, Instant createdAt) {}
+                             String newStatus, String performedBy, String reason, Instant createdAt,
+                             String riskLevel, Integer riskScore, String rulesetVersion, Integer riskAttempt,
+                             String errorCode, String overrideReason) {}
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record RiskSummary(String revisionId, RiskStatus status, @JsonProperty("risk_level") RiskLevel riskLevel,
+                              @JsonProperty("risk_score") Integer riskScore, Boolean complete,
+                              @JsonProperty("assessed_at") Instant assessedAt,
+                              @JsonProperty("ruleset_version") String rulesetVersion) {
+        public static RiskSummary unscored(String revisionId) {
+            return new RiskSummary(revisionId, RiskStatus.UNSCORED, null, null, null, null, null);
+        }
+    }
 
     /** Một dòng trong hàng chờ kiểm duyệt của Admin. requestType là NEW_POST hoặc EDIT. */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record ModerationItem(String revisionId, String postId, String slug, int versionNumber, Long version, String title,
                                  String excerpt, String coverMediaId, String categoryId, String authorId, String organizerId,
                                  List<String> relatedEventIds, Instant submittedAt, String requestType,
-                                 String postStatus, String organizerName, Boolean featuredRequested) {}
+                                 String postStatus, String organizerName, Boolean featuredRequested, RiskSummary risk) {}
 
     /** Toàn bộ thông tin Admin cần để duyệt một phiên bản đang chờ, kèm bản đồ URL media ngắn hạn để xem trước. */
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -118,7 +139,16 @@ public final class BlogDtos {
     public record DetachTermsRequest(String expectedRevisionId, Long expectedVersion, boolean category, boolean tags) {}
 
     /** Dữ liệu đầu vào cho duyệt/từ chối; expectedVersion là version của revision đang xem, reason bắt buộc khi từ chối. */
-    public record ModerationRequest(Long expectedVersion, String reason, Boolean featured) {}
+    public record ModerationRequest(Long expectedVersion, String reason, Boolean featured, Object confirmHighRisk,
+                                    Object overrideReason, Boolean requestChanges) {
+        public ModerationRequest(Long expectedVersion, String reason, Boolean featured) {
+            this(expectedVersion, reason, featured, null, null, null);
+        }
+        public ModerationRequest(Long expectedVersion, String reason, Boolean featured, Object confirmHighRisk,
+                                 Object overrideReason) {
+            this(expectedVersion, reason, featured, confirmHighRisk, overrideReason, null);
+        }
+    }
 
     /** Dữ liệu đầu vào cho PATCH đánh dấu bài viết nổi bật. */
     public record FeaturedRequest(boolean featured, Integer featuredOrder) {}

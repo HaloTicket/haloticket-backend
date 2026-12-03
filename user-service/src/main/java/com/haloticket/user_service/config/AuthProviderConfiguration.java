@@ -54,6 +54,11 @@ public class AuthProviderConfiguration {
             public void ensureRegistrationAvailable(String email) { throw unavailable(); }
             public void register(String email, String password) { throw unavailable(); }
             public void registerDormant(String email) { throw unavailable(); }
+            public void setAdminRole(String userId, boolean granted) { throw unavailable(); }
+            public void revokeSessions(String userId) { throw unavailable(); }
+            public AccountSecurity accountSecurity(String subject, String current) { throw unavailable(); }
+            public void verifyCurrentPassword(String subject, String email, String password, String otp) { throw unavailable(); }
+            public void revokeOtherSessions(String subject, String current, String requested) { throw unavailable(); }
             public java.util.Optional<String> resolvePasswordResetEmail(String identifier) { throw unavailable(); }
             public String issueResetToken(String challengeId) { throw unavailable(); }
             public void resetPassword(String resetToken, String password) { throw unavailable(); }

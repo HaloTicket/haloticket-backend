@@ -5,9 +5,11 @@ import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
 
 import com.haloticket.user_service.enums.Role;
 import com.haloticket.user_service.enums.UserStatus;
@@ -20,6 +22,13 @@ import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 /** Kho lưu người dùng, hỗ trợ thêm truy vấn động bằng Specification cho trang quản trị. */
 @Repository
 public interface UserRepository extends JpaRepository<User, String>, JpaSpecificationExecutor<User> {
+    @Query("""
+            select u.keycloakId from User u
+            where lower(u.fullName) like :pattern escape '!' or lower(u.email) like :pattern escape '!'
+            order by u.keycloakId
+            """)
+    org.springframework.data.domain.Page<String> findTransferSubjects(@Param("pattern") String pattern, Pageable pageable);
+
     /**
      * Tìm người dùng theo id Keycloak và khóa bản ghi để ghi, tránh hai luồng eKYC cập nhật cùng lúc.
      *
@@ -43,6 +52,8 @@ public interface UserRepository extends JpaRepository<User, String>, JpaSpecific
      * @return người dùng nếu có
      */
     Optional<User> findFirstByPhoneNumber(String phoneNumber);
+
+    boolean existsByPhoneNumberAndIdNot(String phoneNumber, String id);
     /**
      * Tìm người dùng theo id Keycloak.
      *
@@ -50,6 +61,16 @@ public interface UserRepository extends JpaRepository<User, String>, JpaSpecific
      * @return người dùng nếu có
      */
     Optional<User> findByKeycloakId(String keycloakId);
+
+    @Transactional
+    @Modifying
+    @Query("""
+            update User u set u.adminShowToasts = :showToasts, u.adminMutedToastTopics = :mutedTopics
+            where u.keycloakId = :subject and u.status = :status and :role member of u.roles
+            """)
+    int updateAdminToastPreferences(@Param("subject") String subject, @Param("status") UserStatus status,
+                                    @Param("role") Role role, @Param("showToasts") boolean showToasts,
+                                    @Param("mutedTopics") String mutedTopics);
 
     // vai trò và trạng thái được truyền bằng tham số, không bao giờ nối thành chuỗi trong truy vấn
     /**
@@ -103,4 +124,15 @@ public interface UserRepository extends JpaRepository<User, String>, JpaSpecific
 
     @Query("select u.id from User u join u.roles r where r = :role and u.status = :status order by u.id")
     List<String> findActiveUserIdsByRole(@Param("role") Role role, @Param("status") UserStatus status, Pageable page);
+
+    /** Lấy thông tin liên hệ (id, email, họ tên) theo danh sách mã người dùng để gửi email thông báo. */
+    @Query("select u.id as id, u.email as email, u.fullName as fullName from User u where u.id in :ids")
+    List<RecipientContactProjection> findRecipientContactsByIds(@Param("ids") List<String> ids);
+
+    /** Projection thông tin liên hệ phục vụ gửi email thông báo nội bộ. */
+    interface RecipientContactProjection {
+        String getId();
+        String getEmail();
+        String getFullName();
+    }
 }

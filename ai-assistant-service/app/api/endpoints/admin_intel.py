@@ -71,11 +71,17 @@ class RiskScoringRequest(BaseModel):
     refresh: bool = False
 
 
-def _risk_response(result: dict) -> dict:
+def _risk_response(result: dict, *, include_checks: bool = False) -> dict:
     """Chọn đúng các trường kết quả rủi ro được phép trả cho client."""
-    return {k: result.get(k) for k in (
+    response = {k: result.get(k) for k in (
         "risk_score", "risk_level", "reasons", "reason_items", "ruleset_version", "assessed_at", "content_hash", "coverage",
         "complete", "cached", "stored", "assessment_id", "ai_layer", "event_id")}
+    coverage = result.get("coverage")
+    if coverage is not None and "evaluated_checks" in coverage:
+        response["coverage"] = {key: value for key, value in coverage.items() if key != "evaluated_checks"}
+        if include_checks:
+            response["evaluated_checks"] = coverage["evaluated_checks"]
+    return response
 
 
 @router.post("/risk-scoring")
@@ -90,17 +96,17 @@ def analyze_risk_score(body: RiskScoringRequest, http: Request):
         refresh=body.refresh, run_ai=True, trigger="manual" if body.refresh else "auto",
         check_limit=risk_service.ai_limit_checker(actor),
     )
-    return _risk_response(result)
+    return _risk_response(result, include_checks=True)
 
 
 class RiskBatchRequest(BaseModel):
-    """Danh sách mã sự kiện cần chấm điểm hàng loạt cho hàng đợi duyệt."""
+    """Danh sách mã sự kiện cần tra điểm đã lưu cho hàng đợi duyệt."""
     event_ids: list[str] = Field(default_factory=list)
 
 
 @router.post("/risk/batch")
 def risk_batch(body: RiskBatchRequest, http: Request):
-    """Điểm lớp A+B (không gọi mô hình) cho hàng đợi duyệt. Sự kiện không tồn tại hoặc không đọc được được liệt kê trong `missing`."""
+    """Đọc điểm hồ sơ đã lưu. Sự kiện chưa có điểm cho nội dung hiện tại nằm trong `missing`."""
     ids = list(dict.fromkeys(_event_id(i) for i in body.event_ids))[:MAX_BATCH]
     authorization = upstream.token_of(http)
     try:
@@ -109,7 +115,7 @@ def risk_batch(body: RiskBatchRequest, http: Request):
         log.warning("Queue assessment: events unreadable: %s", type(failure).__name__)
         raise HTTPException(status_code=502, detail={"code": "UPSTREAM_UNAVAILABLE", "message": "Không đọc được danh sách sự kiện."})
     found = [events[i] for i in ids if i in events]
-    assessed = risk_service.ensure_assessments(authorization, _actor(http), found)
+    assessed = risk_service.saved_event_assessments(found)
     return {"assessments": {i: _risk_response(a) for i, a in assessed.items()},
             "missing": [i for i in ids if i not in assessed]}
 

@@ -26,6 +26,7 @@ class ResalePolicyServiceTest {
     @Mock ResalePolicyRepository policyRepository;
     @Mock EventAccessService access;
     @Mock TransferPolicySupport support;
+    @Mock PlatformTransferPolicyService platform;
     @InjectMocks ResalePolicyService service;
 
     private ResalePolicy savedPolicy(String eventId) {
@@ -40,7 +41,7 @@ class ResalePolicyServiceTest {
         when(access.requireWrite("e1", "Bearer token")).thenReturn("user-1");
         when(policyRepository.findByEventId("e1")).thenReturn(Optional.empty());
         ResalePolicy saved = savedPolicy("e1");
-        when(policyRepository.save(any())).thenReturn(saved);
+        when(policyRepository.saveAndFlush(any())).thenReturn(saved);
         var req = new ResalePolicyRequest(true, new BigDecimal("80"), new BigDecimal("120"),
                 null, null, "ALL", Set.of(), null, null);
         ResalePolicyResponse res = service.upsert("e1", req, "Bearer token");
@@ -57,6 +58,20 @@ class ResalePolicyServiceTest {
         assertThatThrownBy(() -> service.upsert("e1", req, "Bearer token"))
                 .isInstanceOf(ResponseStatusException.class)
                 .satisfies(e -> assertThat(((ResponseStatusException) e).getStatusCode().value()).isEqualTo(422));
+    }
+
+    @Test void refusesAnOrganizerPolicyOutsidePlatformLimitsBeforeSaving() {
+        when(access.requireWrite("e1", "Bearer token")).thenReturn("user-1");
+        when(policyRepository.findByEventId("e1")).thenReturn(Optional.empty());
+        doThrow(new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "PLATFORM_RESALE_POLICY_VIOLATION"))
+                .when(platform).requireResaleAllowed(eq(true), any(), any(), any(), anyBoolean());
+        var req = new ResalePolicyRequest(true, new BigDecimal("80"), new BigDecimal("120"),
+                null, null, "ALL", Set.of(), null, null);
+
+        assertThatThrownBy(() -> service.upsert("e1", req, "Bearer token"))
+                .isInstanceOf(ResponseStatusException.class).hasMessageContaining("PLATFORM_RESALE_POLICY_VIOLATION");
+        verify(policyRepository, never()).saveAndFlush(any());
+        verify(support, never()).record(any(), any(), any(), any(), any(), anyLong());
     }
 
     @Test void negativeMinRejects422() {
@@ -95,7 +110,7 @@ class ResalePolicyServiceTest {
     @Test void omittedControlsUseDefaultsAndPreserveExistingValues() {
         when(access.requireWrite("e1", "Bearer token")).thenReturn("user-1");
         when(policyRepository.findByEventId("e1")).thenReturn(Optional.empty());
-        when(policyRepository.save(any())).thenAnswer(invocation -> {
+        when(policyRepository.saveAndFlush(any())).thenAnswer(invocation -> {
             ResalePolicy policy = invocation.getArgument(0);
             policy.setVersion(0L);
             return policy;
@@ -117,7 +132,7 @@ class ResalePolicyServiceTest {
     @Test void savesExplicitControlsAndIncludesThemInPolicyEvent() {
         when(access.requireWrite("e1", "Bearer token")).thenReturn("user-1");
         when(policyRepository.findByEventId("e1")).thenReturn(Optional.of(savedPolicy("e1")));
-        when(policyRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        when(policyRepository.saveAndFlush(any())).thenAnswer(invocation -> invocation.getArgument(0));
         for (int fee : new int[]{0, 100}) {
             var request = new ResalePolicyRequest(true, BigDecimal.ZERO, new BigDecimal("120"),
                     null, null, "ALL", Set.of(), null, 0L, BigDecimal.valueOf(fee), fee == 0);
