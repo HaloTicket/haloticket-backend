@@ -13,6 +13,7 @@ public class EventFinanceSource {
     private LocalDateTime endTime;
     private String eventStatus;
     private Organizer organizer;
+    private boolean organizerSuspended;
     /** Ban tổ chức của sự kiện, chỉ giữ mã người dùng. */
     @Data public static class Organizer { private String userId; }
 }

@@ -29,6 +29,8 @@ import org.springframework.security.web.server.authorization.AuthorizationContex
 import reactor.core.publisher.Mono;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
+import org.springframework.web.reactive.function.client.WebClient;
+import java.time.Duration;
 
 /**
  * Cấu hình bảo mật WebFlux của gateway: xác thực JWT, CORS và phân quyền theo từng nhóm đường dẫn API.
@@ -49,6 +51,11 @@ public class SecurityConfig {
     /** Bật để chỉ nhận token có audience {@code api-gateway}. Mặc định tắt để không khóa người dùng khi Keycloak chưa gắn audience mapper. */
     @Value("${gateway.jwt.require-audience:false}")
     private boolean requireAudience;
+
+    @Value("${gateway.admin-access.user-service-url:http://localhost:8081}")
+    private String adminAccessServiceUrl;
+
+    private final WebClient adminAccessClient = WebClient.create();
 
     /**
      * Tạo bộ giải mã JWT: dùng {@code jwk-set-uri} nếu được cấu hình, nếu không thì tra cứu theo issuer. Token phải đúng issuer; khi {@code gateway.jwt.require-audience=true} còn phải có audience {@code api-gateway}.
@@ -147,13 +154,13 @@ public class SecurityConfig {
                             .pathMatchers("/api/internal/**", "/*/api/internal/**", "/actuator/**", "/eureka/**").denyAll()
                             .pathMatchers(HttpMethod.OPTIONS).permitAll()
                             .pathMatchers("/ws/**", "/api/payments/vnpay/ipn", "/api/payments/momo/ipn", "/api/payments/zalopay/ipn", "/api/payments/sepay/webhook").permitAll()
-                            .pathMatchers("/api/events/admin/reports", "/api/events/admin/reports/**",
-                                    "/api/payments/admin/report-payments")
-                            .access(SecurityConfig::adminOnly);
+                            .pathMatchers("/api/events/*/sales/resume", "/api/events/admin/organizers", "/api/events/admin/organizers/**", "/api/events/admin/reports", "/api/events/admin/reports/**", "/api/events/venues/admin",
+                                    "/api/payments/admin/report-payments", "/api/payments/admin/transactions/**")
+                            .access(this::currentAdmin);
                     // Blog (thuộc event-service): khu vực Admin yêu cầu ROLE_ADMIN tại gateway và kiểm tra lại ở event-service;
                     // khu vực BTC yêu cầu đăng nhập tại gateway và kiểm tra quyền sở hữu/phạm vi sự kiện ở event-service;
                     // công khai chỉ mở GET đọc nội dung/ảnh đã xuất bản và POST ghi nhận lượt xem.
-                    exchange.pathMatchers("/api/admin/blog/**").access(SecurityConfig::adminOnly)
+                    exchange.pathMatchers("/api/admin/blog/**").access(this::currentAdmin)
                             .pathMatchers("/api/organizer/blog/**").authenticated()
                             .pathMatchers(HttpMethod.GET, "/api/blog/categories", "/api/blog/tags", "/api/blog/posts",
                                     "/api/blog/posts/*", "/api/blog/posts/*/comments").permitAll()
@@ -162,24 +169,30 @@ public class SecurityConfig {
                     // Các route /api/organizer/** chỉ yêu cầu đăng nhập ở gateway.
                     // AI assistant kiểm tra quyền của người gọi theo sự kiện.
                     exchange.pathMatchers("/api/admin/**", "/api/payouts/admin/**", "/api/users/admin", "/api/users/admin/**",
+                            "/api/notifications/admin/**",
                             // đặt trước quy tắc chung /api/bookings/** ở dưới (chỉ yêu cầu đăng nhập)
                             "/api/bookings/admin/**",
                             // bộ đếm admin chỉ đọc; marketplace không có ánh xạ vai trò nên quy tắc ở gateway là lớp khóa đầu tiên
                             "/api/marketplace/admin/**")
-                            .access(SecurityConfig::adminOnly);
+                            .access(this::currentAdmin);
                     // mở cho khách ẩn danh: đọc sự kiện, loại vé và sơ đồ ghế, bộ đếm lượt xem và tìm kiếm,
                     // cấu hình trang chủ. Mọi thao tác ghi khác đều cần đăng nhập.
                     // sửa cấu hình trang chủ, danh mục và địa điểm chỉ dành cho admin nền tảng (event-service cũng kiểm tra);
                     // các lượt đọc bên dưới vẫn mở vì trang chủ cần chúng
                     for (HttpMethod write : Arrays.asList(HttpMethod.POST, HttpMethod.PUT, HttpMethod.PATCH, HttpMethod.DELETE)) {
                         exchange.pathMatchers(write, "/api/events/admin/config/**", "/api/events/categories", "/api/events/categories/**",
-                                "/api/events/venues", "/api/events/venues/**").access(SecurityConfig::adminOnly);
+                                "/api/events/venues", "/api/events/venues/**").access(this::currentAdmin);
                     }
                     exchange.pathMatchers(HttpMethod.POST, "/api/events/*/view", "/api/events/search-log").permitAll()
+                            .pathMatchers(HttpMethod.GET, "/api/events/approvals").access(this::currentAdmin)
+                            .pathMatchers(HttpMethod.PATCH, "/api/events/*/approve", "/api/events/*/reject",
+                                    "/api/events/*/revert-approval").access(this::currentAdmin)
                             .pathMatchers(HttpMethod.GET, "/api/events/*/analytics", "/api/events/my-events", "/api/events/organizer-profile",
                                     "/api/events/*/members", "/api/events/*/members/**", "/api/events/*/transfer-settings",
                                     "/api/events/*/review-eligibility").authenticated()
                             .pathMatchers("/api/organizers/*/follow").authenticated()
+                            .pathMatchers(HttpMethod.PUT, "/api/events/transfer-platform-policy").access(this::currentAdmin)
+                            .pathMatchers(HttpMethod.POST, "/api/events/transfer-platform-policy/impact").access(this::currentAdmin)
                             .pathMatchers(HttpMethod.GET, "/api/events", "/api/events/**", "/api/organizers/**").permitAll()
                             .pathMatchers("/api/organizer/organizations", "/api/organizer/organizations/**").authenticated()
                             .pathMatchers("/api/me/reviews", "/api/me/reviews/**", "/api/reviews/**",
@@ -193,7 +206,7 @@ public class SecurityConfig {
                             .pathMatchers("/api/tickets/**").authenticated()
                             .pathMatchers(HttpMethod.GET, "/api/media/**").permitAll()
                             // xóa tệp theo khóa tùy ý: media-service không kiểm tra chủ tệp nên chỉ admin được gọi (web và mobile không dùng)
-                            .pathMatchers(HttpMethod.DELETE, "/api/media/**").access(SecurityConfig::adminOnly)
+                            .pathMatchers(HttpMethod.DELETE, "/api/media/**").access(this::currentAdmin)
                             .pathMatchers("/api/media/**").authenticated()
                             .pathMatchers("/api/v1/**", "/ws-notifications/**").permitAll();
                     exchange
@@ -216,18 +229,18 @@ public class SecurityConfig {
         return http.build();
     }
 
-    /**
-     * Quy tắc truy cập chỉ cho quản trị viên; không có xác thực thì từ chối.
-     *
-     * @param authentication thông tin xác thực của người gọi
-     * @param context ngữ cảnh phân quyền
-     * @return quyết định cho phép hoặc từ chối
-     */
-    static Mono<AuthorizationDecision> adminOnly(Mono<Authentication> authentication, AuthorizationContext context) {
-        return authentication
-                .map(auth -> new AuthorizationDecision(isReportAdmin(auth)))
+    private Mono<AuthorizationDecision> currentAdmin(Mono<Authentication> authentication, AuthorizationContext context) {
+        if (!StringUtils.hasText(adminAccessServiceUrl)) return Mono.just(new AuthorizationDecision(false));
+        return authentication.filter(SecurityConfig::isReportAdmin).cast(JwtAuthenticationToken.class)
+                .flatMap(authenticationToken -> adminAccessClient.get().uri(adminAccessServiceUrl + "/api/users/me/admin-settings/access")
+                        .headers(headers -> headers.setBearerAuth(authenticationToken.getToken().getTokenValue()))
+                        .retrieve().bodyToMono(AdminAccess.class).timeout(Duration.ofSeconds(3))
+                        .map(result -> new AuthorizationDecision("ACTIVE".equals(result.state())))
+                        .onErrorReturn(new AuthorizationDecision(false)))
                 .defaultIfEmpty(new AuthorizationDecision(false));
     }
+
+    private record AdminAccess(String state) {}
 
     /**
      * Kiểm tra người gọi đã đăng nhập bằng JWT và có vai trò ADMIN trong claim {@code roles} hoặc {@code realm_access.roles}.

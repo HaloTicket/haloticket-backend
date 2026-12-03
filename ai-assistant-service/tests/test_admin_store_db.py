@@ -1,4 +1,4 @@
-"""The real SQL of app.services.admin_intel.store against a throwaway Postgres where ai-admin/01-ai-admin-schema.sql was run.
+"""The admin store SQL against a throwaway Postgres with both ai-admin scripts applied.
 Skipped unless RUN_ADMIN_STORE_TESTS=1 and ADMIN_STORE_DB_URL is the URL of role ai_admin_rw, e.g.
     RUN_ADMIN_STORE_TESTS=1 ADMIN_STORE_DB_URL=postgresql+psycopg2://ai_admin_rw:pw@localhost:55432/ai_ops pytest tests/test_admin_store_db.py
 Never point it at a shared database: it writes rows."""
@@ -9,7 +9,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import ProgrammingError
 
 from app.core.config import settings
-from app.services.admin_intel import store
+from app.services.admin_intel import analytics_store, store
 
 pytestmark = [pytest.mark.db, pytest.mark.skipif(os.getenv("RUN_ADMIN_STORE_TESTS") != "1", reason="needs a throwaway database")]
 
@@ -69,3 +69,32 @@ def test_the_role_can_only_do_what_the_sql_file_grants():
     with pytest.raises(ProgrammingError):
         with store.require_engine().begin() as conn:
             conn.execute(text("DELETE FROM event_risk_decisions"))
+
+
+def test_workspace_owner_isolation_and_pin_compatibility():
+    result = {"generated_sql": "SELECT 1", "data": [{"count": index} for index in range(65)], "reply": "summary"}
+    item = analytics_store.save_query("workspace-owner", "Saved result", result)
+    assert analytics_store.get_query("different-owner", item["id"]) is None
+    assert analytics_store.get_query("workspace-owner", item["id"])["result"] == result
+    assert analytics_store.list_queries("workspace-owner")[0]["id"] == item["id"]
+    assert not analytics_store.delete_query("different-owner", item["id"])
+
+    pin_id = analytics_store.pin_query("workspace-owner", item, "bar")
+    assert analytics_store.pin_query("workspace-owner", item, "bar") == pin_id
+    assert analytics_store.get_pin("different-owner", pin_id) is None
+    assert analytics_store.get_pin("workspace-owner", pin_id)["analysis_result"] == result
+    assert len(store.get_pin("workspace-owner", pin_id)["snapshot"]) == 50
+    assert analytics_store.rename_pin("workspace-owner", pin_id, "Renamed")
+    assert store.get_pin("workspace-owner", pin_id)["title"] == "Renamed"
+    assert analytics_store.delete_query("workspace-owner", item["id"])
+    assert analytics_store.get_pin("workspace-owner", pin_id)["analysis_result"] == result
+
+
+def test_only_one_active_action_for_each_alert():
+    alert = "STOCK_DISCREPANCY:db-test"
+    assert analytics_store.claim_action("analytics-action-a", "admin-a", alert, {"remaining_before": 12})
+    assert not analytics_store.claim_action("analytics-action-b", "admin-b", alert, {"remaining_before": 10})
+    assert analytics_store.action_receipt(alert)["status"] == "processing"
+    assert analytics_store.finish_action("analytics-action-a", "resolved", {"remaining": 10})["status"] == "resolved"
+    assert not analytics_store.claim_action("analytics-action-a", "admin-b", alert, {})
+    assert analytics_store.claim_action("analytics-action-b", "admin-b", alert, {"remaining_before": 10})

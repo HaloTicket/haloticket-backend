@@ -92,7 +92,7 @@ public interface TicketRepository extends JpaRepository<Ticket, String> {
     @EntityGraph(attributePaths = {"ticketType", "seat", "seat.seatRow", "seat.seatRow.seatZone"})
     @Query("SELECT t FROM Ticket t JOIN t.ticketType tt WHERE t.eventId = :eventId AND t.status IN :statuses "
             + "AND (:showtimeId = '' OR COALESCE(t.showtimeId, tt.showtimeId) = :showtimeId) "
-            + "AND (LOWER(t.id) LIKE :like OR LOWER(t.bookingId) LIKE :like OR LOWER(t.seatReference) LIKE :like "
+            + "AND (LOWER(t.id) LIKE :like OR LOWER(t.bookingId) LIKE :like OR LOWER(t.transferPurchaseReference) LIKE :like OR LOWER(t.seatReference) LIKE :like "
             + "OR LOWER(tt.name) LIKE :like) ORDER BY t.issuedAt DESC")
     List<Ticket> searchForCheckin(@Param("eventId") String eventId, @Param("showtimeId") String showtimeId,
                                   @Param("like") String like, @Param("statuses") java.util.Collection<TicketStatus> statuses,
@@ -100,8 +100,7 @@ public interface TicketRepository extends JpaRepository<Ticket, String> {
 
     /** Đếm vé phát hành lần đầu và chưa bị thu hồi theo booking (cùng tập vé với đối soát tồn kho). Mỗi dòng gồm: bookingId, count. */
     @Query("SELECT t.bookingId, COUNT(t) FROM Ticket t WHERE t.bookingId IN :bookingIds "
-            + "AND t.status <> :excluded "
-            + "AND (t.acquisitionType IS NULL OR t.acquisitionType = 'PRIMARY') GROUP BY t.bookingId")
+            + "AND t.status <> :excluded GROUP BY t.bookingId")
     List<Object[]> countByBookingIdsExcluding(@Param("bookingIds") java.util.Collection<String> bookingIds,
                                               @Param("excluded") TicketStatus excluded);
 
@@ -111,12 +110,27 @@ public interface TicketRepository extends JpaRepository<Ticket, String> {
     }
 
     /** Đếm vé bán lần đầu của một loại vé tính vào tồn kho (cùng quy tắc với truy vấn đối soát tồn kho). */
-    @Query("SELECT COUNT(t) FROM Ticket t WHERE t.ticketType.id = :typeId AND t.status <> :excluded "
-            + "AND (t.acquisitionType IS NULL OR t.acquisitionType = 'PRIMARY')")
+    @Query("SELECT COUNT(t) FROM Ticket t WHERE t.ticketType.id = :typeId AND t.status <> :excluded")
     long countPrimaryByTicketTypeExcluding(@Param("typeId") String typeId, @Param("excluded") TicketStatus excluded);
 
     /** Đếm vé bán lần đầu của loại vé, không tính vé {@code REVOKED}. */
     default long countPrimaryIssuedByTicketType(String typeId) {
         return countPrimaryByTicketTypeExcluding(typeId, TicketStatus.REVOKED);
     }
+
+    /** Đếm vé bán lần đầu còn hiệu lực (không REVOKED) gom theo từng loại vé. */
+    @Query("SELECT t.ticketType.id, COUNT(t) FROM Ticket t WHERE t.status <> com.haloticket.ticket_service.enums.TicketStatus.REVOKED "
+            + "GROUP BY t.ticketType.id")
+    List<Object[]> countPrimaryIssuedGroupedByTicketType();
+
+    /** Đếm vé bán lần đầu đã bị thu hồi (REVOKED) gom theo từng loại vé. */
+    @Query("SELECT t.ticketType.id, COUNT(t) FROM Ticket t WHERE t.status = com.haloticket.ticket_service.enums.TicketStatus.REVOKED "
+            + "GROUP BY t.ticketType.id")
+    List<Object[]> countPrimaryRevokedGroupedByTicketType();
+
+    /** Đếm vé thuộc phạm vi cửa soát theo sự kiện, suất diễn, loại vé và trạng thái. */
+    @Query("SELECT t.eventId, COALESCE(t.showtimeId, tt.showtimeId), tt.id, tt.name, t.status, COUNT(t) "
+            + "FROM Ticket t JOIN t.ticketType tt WHERE t.status IN :statuses "
+            + "GROUP BY t.eventId, COALESCE(t.showtimeId, tt.showtimeId), tt.id, tt.name, t.status")
+    List<Object[]> countCheckinEligibleGroupedByEventShowtimeAndType(@Param("statuses") java.util.Collection<TicketStatus> statuses);
 }

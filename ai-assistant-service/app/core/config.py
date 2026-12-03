@@ -26,7 +26,8 @@ class Settings(BaseSettings):
     ai_analysis_schema: str = "ai_analytics"
     ai_sql_allowed_relations: str = (
         "v_events,v_event_showtimes,v_ticket_types,v_ticket_sales_daily,v_booking_summary_daily,"
-        "v_event_views_daily,v_vouchers,v_venues,v_event_categories,v_search_terms"
+        "v_event_views_daily,v_vouchers,v_venues,v_event_categories,v_search_terms,"
+        "v_user_signups_daily,v_payment_attempts_daily,v_payout_requests_daily"
     )
     ai_sql_max_rows: int = 500
     ai_sql_timeout_ms: int = 5000

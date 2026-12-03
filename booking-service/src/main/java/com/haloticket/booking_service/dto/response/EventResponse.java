@@ -7,6 +7,7 @@ import java.util.List;
 /** Dữ liệu sự kiện lấy từ event-service, chỉ gồm các trường booking-service cần. */
 @Data
 public class EventResponse {
+    private boolean organizerSalesPaused;
     private String id;
     private String title;
     private String locationName;

@@ -43,7 +43,7 @@ public interface TicketTypeRepository extends JpaRepository<TicketType, String> 
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Transactional
     @Query(value = "UPDATE ticket_types SET initial_quantity = total_quantity + (SELECT COUNT(*) FROM tickets k WHERE k.ticket_type_id = ticket_types.id "
-            + "AND k.status <> 'REVOKED' AND (k.acquisition_type IS NULL OR k.acquisition_type = 'PRIMARY')), version = version + 1 "
+            + "AND k.status <> 'REVOKED'), version = version + 1 "
             + "WHERE id = :id AND initial_quantity IS NULL AND total_quantity IS NOT NULL", nativeQuery = true)
     int backfillInitialQuantityAtomic(@Param("id") String id);
 
@@ -54,6 +54,23 @@ public interface TicketTypeRepository extends JpaRepository<TicketType, String> 
     @Query("UPDATE TicketType t SET t.totalQuantity = :total, t.version = t.version + 1 "
             + "WHERE t.id = :id AND :total >= 0 AND COALESCE(t.reservedQuantity, 0) <= :total")
     int setTotalQuantityAtomic(@Param("id") String id, @Param("total") int total);
+
+    /** Áp dụng đúng bản xem trước đã xác nhận, trong cùng câu lệnh đối chiếu và cập nhật kho. */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Transactional
+    @Query(value = """
+            UPDATE ticket_types SET total_quantity = :target, version = version + 1
+            WHERE id = :id AND initial_quantity = :initial AND total_quantity = :remaining
+                AND COALESCE(reserved_quantity, 0) = :held AND :target >= :held
+                AND :issued = (SELECT COUNT(*) FROM tickets WHERE ticket_type_id = :id
+                    AND status <> 'REVOKED')
+                AND :held = (SELECT COALESCE(SUM(quantity), 0) FROM ticket_stock_reservations
+                    WHERE ticket_type_id = :id AND status = 'HELD')
+                AND NOT EXISTS (SELECT 1 FROM ticket_stock_reservations WHERE ticket_type_id = :id
+                    AND status = 'HELD' AND expires_at <= CURRENT_TIMESTAMP)
+            """, nativeQuery = true)
+    int setConfirmedStock(@Param("id") String id, @Param("initial") int initial, @Param("remaining") int remaining,
+                          @Param("held") int held, @Param("issued") long issued, @Param("target") int target);
 
     /** Giữ chỗ chỉ khi tồn kho còn lại trừ phần đã giữ vẫn đủ số lượng và loại vé chưa bị ẩn; trả 0 dòng nếu không đủ. */
     /** Tăng số lượng giữ chỗ của loại vé nếu đủ tồn kho và trạng thái khác {@code hidden}. */
@@ -109,13 +126,14 @@ public interface TicketTypeRepository extends JpaRepository<TicketType, String> 
      */
     /** Đối soát tồn kho: trả tối đa {@code limit} loại vé có số liệu lệch nhau. */
     @Query(value = "WITH issued AS (SELECT t.ticket_type_id AS tid, COUNT(*) AS n FROM tickets t "
-            + "WHERE t.status <> 'REVOKED' AND (t.acquisition_type IS NULL OR t.acquisition_type = 'PRIMARY') GROUP BY t.ticket_type_id), "
-            + "held AS (SELECT r.ticket_type_id AS tid, COALESCE(SUM(r.quantity), 0) AS n FROM ticket_stock_reservations r "
+            + "WHERE t.status <> 'REVOKED' GROUP BY t.ticket_type_id), "
+            + "held AS (SELECT r.ticket_type_id AS tid, COALESCE(SUM(r.quantity), 0) AS n, "
+            + "SUM(CASE WHEN r.expires_at <= CURRENT_TIMESTAMP THEN r.quantity ELSE 0 END) AS expired FROM ticket_stock_reservations r "
             + "WHERE r.status = 'HELD' GROUP BY r.ticket_type_id) "
-            + "SELECT x.id, x.event_id, x.showtime_id, x.name, x.initial_quantity, x.total_quantity, x.held, x.issued, x.held_res FROM ("
+            + "SELECT x.id, x.event_id, x.showtime_id, x.name, x.initial_quantity, x.total_quantity, x.held, x.issued, x.held_res, x.expired FROM ("
             + "SELECT tt.id AS id, tt.event_id AS event_id, tt.showtime_id AS showtime_id, tt.name AS name, "
             + "tt.initial_quantity AS initial_quantity, tt.total_quantity AS total_quantity, COALESCE(tt.reserved_quantity, 0) AS held, "
-            + "COALESCE(i.n, 0) AS issued, COALESCE(h.n, 0) AS held_res "
+            + "COALESCE(i.n, 0) AS issued, COALESCE(h.n, 0) AS held_res, COALESCE(h.expired, 0) AS expired "
             + "FROM ticket_types tt LEFT JOIN issued i ON i.tid = tt.id LEFT JOIN held h ON h.tid = tt.id) x "
             + "WHERE x.held <> x.held_res "
             + "OR (x.initial_quantity IS NULL AND x.issued > 0) OR x.total_quantity IS NULL "
@@ -123,4 +141,17 @@ public interface TicketTypeRepository extends JpaRepository<TicketType, String> 
             + "OR GREATEST(0, x.initial_quantity - x.total_quantity) <> x.issued "
             + "ORDER BY x.event_id, x.name, x.id LIMIT :limit", nativeQuery = true)
     List<Object[]> findStockDiscrepancies(@Param("limit") int limit);
+
+    @Query(value = """
+            SELECT tt.id, tt.event_id, tt.showtime_id, tt.name, tt.initial_quantity, tt.total_quantity,
+                COALESCE(tt.reserved_quantity, 0),
+                (SELECT COUNT(*) FROM tickets t WHERE t.ticket_type_id = tt.id
+                    AND t.status <> 'REVOKED'),
+                (SELECT COALESCE(SUM(r.quantity), 0) FROM ticket_stock_reservations r
+                    WHERE r.ticket_type_id = tt.id AND r.status = 'HELD'),
+                (SELECT COALESCE(SUM(r.quantity), 0) FROM ticket_stock_reservations r
+                    WHERE r.ticket_type_id = tt.id AND r.status = 'HELD' AND r.expires_at <= CURRENT_TIMESTAMP)
+            FROM ticket_types tt WHERE tt.id = :id
+            """, nativeQuery = true)
+    List<Object[]> findStockState(@Param("id") String id);
 }

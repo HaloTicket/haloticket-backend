@@ -5,6 +5,7 @@ import org.springframework.boot.env.YamlPropertySourceLoader;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Import;
 import org.springframework.core.env.PropertySource;
 import org.springframework.core.env.StandardEnvironment;
 import org.springframework.core.io.ClassPathResource;
@@ -152,9 +153,10 @@ class InteractionGatewayRoutingAndSecurityTest {
     @Configuration
     @EnableWebFlux
     @EnableWebFluxSecurity
+    @Import(AdminAccessTestProvider.class)
     static class TestConfiguration {
         @Bean
-        SecurityWebFilterChain security(ServerHttpSecurity http) {
+        SecurityWebFilterChain security(ServerHttpSecurity http, AdminAccessTestProvider provider) {
             var config = new SecurityConfig() {
                 @Override
                 ReactiveJwtDecoder jwtDecoder() {
@@ -164,6 +166,7 @@ class InteractionGatewayRoutingAndSecurityTest {
                 }
             };
             ReflectionTestUtils.setField(config, "allowedOrigins", "http://localhost:5173");
+            provider.configure(config);
             return config.springSecurityFilterChain(http);
         }
     }

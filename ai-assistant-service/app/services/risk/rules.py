@@ -15,7 +15,10 @@ import logging
 import os
 import re
 import unicodedata
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
+from functools import lru_cache
+from operator import itemgetter
 from typing import Optional
 
 log = logging.getLogger("ai.risk.rules")
@@ -225,46 +228,36 @@ def _segments(text: str) -> list:
     return out
 
 
-def _clause_around(text: str, seg_start: int, seg_end: int, first: int, last: int) -> tuple:
-    """(clause, match_start, match_end): câu của đoạn chứa kết quả khớp, và vị trí của kết quả khớp trong câu đó."""
-    left = seg_start
-    for pos in range(first - 1, seg_start - 1, -1):
-        if text[pos] in _SENTENCE_END:
-            left = pos + 1
-            break
-    right = seg_end
-    for pos in range(last, seg_end):
-        if text[pos] in _SENTENCE_END:
-            right = pos
-            break
-    return text[left:right], first - left, last - left
-
-
-def _marker_outside(clause: str, markers: tuple, skip_from: int = -1, skip_to: int = -1) -> bool:
-    """True khi có một dấu hiệu xuất hiện trong mệnh đề nhưng không nằm trọn trong chính những từ đã khớp (thứ đang được xét).
-    Vì vậy "không bảo đảm lợi nhuận" vẫn tính là phủ định dù chính "bảo đảm" là từ khớp."""
-    low = clause.lower()
+def _marker_bounds(text: str, start: int, end: int, markers: tuple) -> tuple:
+    """Record the first and last position of each marker within a clause."""
+    low = text[start:end].lower()
+    positions = []
     for marker in markers:
-        at = low.find(marker)
-        while at >= 0:
-            if not (at >= skip_from and at + len(marker) <= skip_to):
-                return True
-            at = low.find(marker, at + 1)
-    return False
+        first = low.find(marker)
+        if first >= 0:
+            positions.append((first, low.rfind(marker) + len(marker)))
+    return tuple(positions)
 
 
-def is_prohibition_context(text: str, segments: list, first: int, last: int, ruleset: RuleSet) -> bool:
+def is_prohibition_context(text: str, segments: list, first: int, last: int, ruleset: RuleSet,
+                           *, sentence_ends=None, marker_bounds=_marker_bounds) -> bool:
     """True khi kết quả khớp tại [first, last) nằm trong câu cấm hoặc cảnh báo ("Nghiêm cấm...", "Không mang...",
     "ngăn chặn...") hoặc trong mục danh sách mà câu dẫn nhập hay tiêu đề của nó là câu cấm. Quảng cáo như "Bán vũ khí" vẫn
     là vi phạm, và câu gỡ lệnh cấm ("không cấm", "được phép bán") cũng vậy."""
-    position = next((i for i, (s, e, _b) in enumerate(segments) if s <= first < e), None)
-    if position is None:
+    position = bisect_right(segments, first, key=itemgetter(0)) - 1
+    if position < 0 or first >= segments[position][1]:
         return False
     seg_start, seg_end, bullet = segments[position]
-    clause, m_start, m_end = _clause_around(text, seg_start, seg_end, first, last)
-    if _marker_outside(clause, ruleset.lift):
+    if sentence_ends is None:
+        sentence_ends = [index for index, char in enumerate(text) if char in _SENTENCE_END]
+    before = bisect_left(sentence_ends, first)
+    after = bisect_left(sentence_ends, last)
+    left = max(seg_start, sentence_ends[before - 1] + 1) if before else seg_start
+    right = min(seg_end, sentence_ends[after]) if after < len(sentence_ends) else seg_end
+    if marker_bounds(text, left, right, ruleset.lift):
         return False
-    if _marker_outside(clause, ruleset.strong_ban, m_start, m_end):
+    if any(begin < first - left or end > last - left
+           for begin, end in marker_bounds(text, left, right, ruleset.strong_ban)):
         return True
     if not bullet:
         return False
@@ -273,27 +266,31 @@ def is_prohibition_context(text: str, segments: list, first: int, last: int, rul
         piece = text[s:e]
         if not piece.strip() or upper_bullet:
             continue
-        return _marker_outside(piece, ruleset.strong_ban) and not _marker_outside(piece, ruleset.lift)
+        return bool(marker_bounds(text, s, e, ruleset.strong_ban) and not marker_bounds(text, s, e, ruleset.lift))
     return False
 
 
-def evaluate(texts: dict, ruleset: RuleSet) -> list:
+def evaluate(texts: dict, ruleset: RuleSet, *, max_text_chars: int = MAX_TEXT_CHARS) -> list:
     """Các phát hiện của lớp A cho {field: text}. Mỗi luật kích hoạt tối đa một lần, kèm tối đa ba bằng chứng khác nhau.
     Các kết quả khớp nằm trong câu hoặc danh sách cấm được gom vào một phát hiện mang tính thông tin (trọng số 0)."""
     prepared = {}
+    marker_bounds = lru_cache(maxsize=256)(_marker_bounds)
     for field_name, raw in texts.items():
-        original = (raw or "")[:MAX_TEXT_CHARS]
+        original = (raw or "")[:max_text_chars]
         norm, index = normalise(original)
         norm_obf, index_obf = normalise(original, ruleset.obfuscation)
-        prepared[field_name] = (original, norm, index, norm_obf, _segments(original), collapse_spaced_runs(norm_obf, index_obf))
+        sentence_ends = [position for position, char in enumerate(original) if char in _SENTENCE_END]
+        prepared[field_name] = (original, norm, index, norm_obf, _segments(original), sentence_ends,
+                                collapse_spaced_runs(norm_obf, index_obf))
     findings, ignored = [], []
     for rule in ruleset.rules:
         evidence = []
-        for field_name, (original, norm, index, norm_obf, segments, collapsed) in prepared.items():
+        for field_name, (original, norm, index, norm_obf, segments, sentence_ends, collapsed) in prepared.items():
             if not norm:
                 continue
             for item in _scan(rule, field_name, original, norm, index, norm_obf, collapsed):
-                if is_prohibition_context(original, segments, item["start"], item["end"], ruleset):
+                if is_prohibition_context(original, segments, item["start"], item["end"], ruleset,
+                                          sentence_ends=sentence_ends, marker_bounds=marker_bounds):
                     ignored.append(item)
                 else:
                     evidence.append(item)

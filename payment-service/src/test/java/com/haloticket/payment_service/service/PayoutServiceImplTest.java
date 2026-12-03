@@ -37,6 +37,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class PayoutServiceImplTest {
@@ -72,6 +74,33 @@ class PayoutServiceImplTest {
             if (method.getName().equals("save")) return args[0];
             throw new UnsupportedOperationException(method.getName());
         });
+    }
+
+    @Test
+    void adminReadsResolveEventAndMatchingOrganizerWithoutExposingAccountNumber() {
+        Payout request = Payout.builder().id("request").eventId("event")
+                .organizerUserId("organizer").status(PayoutStatus.COMPLETED)
+                .accountNumberSnapshot("0123456789").build();
+        Payout previousOwner = Payout.builder().id("other-request").eventId("event")
+                .organizerUserId("former-organizer").status(PayoutStatus.COMPLETED).build();
+        PayoutRepository requests = mock(PayoutRepository.class);
+        when(requests.findAll()).thenReturn(List.of(request, previousOwner));
+        when(requests.findById("request")).thenReturn(Optional.of(request));
+        var event = new EventServiceClient.PayoutEventMetadata("event", "Sự kiện riêng tư", "organizer", "Ban tổ chức đã lưu");
+        EventServiceClient events = mock(EventServiceClient.class);
+        when(events.getPayoutMetadata("Bearer admin", java.util.Set.of("event"))).thenReturn(List.of(event));
+        PayoutServiceImpl service = new PayoutServiceImpl(requests,
+                proxy(PayoutReconciliationRepository.class), proxy(OrganizerPayoutAccountRepository.class),
+                events, proxy(UserServiceClient.class), proxy(BookingServiceClient.class),
+                proxy(OutboxEventRepository.class), proxy(PayoutQuoteRepository.class));
+
+        List<PayoutResponse> result = service.getAllAdminPayouts("Bearer admin");
+        assertThat(result.getFirst().getEventName()).isEqualTo("Sự kiện riêng tư");
+        assertThat(result.getFirst().getOrganizerName()).isEqualTo("Ban tổ chức đã lưu");
+        assertThat(result.get(1).getOrganizerName()).isNull();
+        PayoutResponse detail = service.getAdminPayout("request", "Bearer admin");
+        assertThat(detail.getOrganizerName()).isEqualTo("Ban tổ chức đã lưu");
+        assertThat(detail.getMaskedAccountNumber()).endsWith("6789").doesNotContain("012345");
     }
 
     @Test
@@ -422,6 +451,22 @@ class PayoutServiceImplTest {
         return request;
     }
 
+    @Test
+    void retainsFinanceHistoryButRejectsNewRequestsForSuspendedOrganizer() {
+        var fixture = financeFixture();
+        String auth = "Bearer token";
+        var quote = fixture.service.quotePayout("user-1", auth, "event-1", "FINAL_SETTLEMENT", null);
+        fixture.event.setOrganizerSuspended(true);
+
+        var finance = fixture.service.getOrganizerFinance("user-1", auth);
+        assertThat(finance.getGrossCollected()).isEqualTo("1000");
+        assertThat(finance.getItems().get(0).getEligibility().getReasonCodes()).contains("ORGANIZER_SUSPENDED");
+        assertThatThrownBy(() -> fixture.service.requestPayout("user-1", auth, request(quote, "FINAL_SETTLEMENT", 1000L), "new"))
+                .isInstanceOfSatisfying(ResponseStatusException.class, error ->
+                        assertThat(error.getReason()).isEqualTo("ORGANIZER_SUSPENDED"));
+        assertThat(fixture.payouts).isEmpty();
+    }
+
     private Fixture financeFixture() { return financeFixture(null, true); }
 
     private Fixture financeFixture(OutboxEventRepository customPayments) { return financeFixture(customPayments, true); }
@@ -468,7 +513,7 @@ class PayoutServiceImplTest {
             case "findById", "findForUpdate" -> Optional.ofNullable(quotes.get(args[0]));
             default -> throw new UnsupportedOperationException(method);
         });
-        return new Fixture(new PayoutServiceImpl(payoutRepo, recRepo, accountRepo, events, users, bookings, payments, quoteRepo), savedPayouts, rec, kycEligible);
+        return new Fixture(new PayoutServiceImpl(payoutRepo, recRepo, accountRepo, events, users, bookings, payments, quoteRepo), savedPayouts, rec, kycEligible, event);
     }
 
     private interface MethodCall { Object call(String method, Object[] args) throws Throwable; }
@@ -476,5 +521,5 @@ class PayoutServiceImplTest {
     private static <T> T proxy(Class<T> type, MethodCall call) {
         return (T) Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type}, (proxy, method, args) -> call.call(method.getName(), args));
     }
-    private record Fixture(PayoutServiceImpl service, List<Payout> payouts, PayoutReconciliation reconciliation, AtomicBoolean kycEligible) {}
+    private record Fixture(PayoutServiceImpl service, List<Payout> payouts, PayoutReconciliation reconciliation, AtomicBoolean kycEligible, EventFinanceSource event) {}
 }

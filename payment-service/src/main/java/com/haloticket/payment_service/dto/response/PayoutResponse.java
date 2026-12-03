@@ -31,6 +31,7 @@ public class PayoutResponse {
     private String quoteId;
     private String receiptUrl;
     private String eventName;
+    private String organizerName;
     private LocalDateTime eventEndAt;
     private String requestedAmount;
     private LocalDateTime approvedAt;

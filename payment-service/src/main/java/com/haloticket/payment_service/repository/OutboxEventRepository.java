@@ -141,4 +141,52 @@ public interface OutboxEventRepository extends JpaRepository<OutboxEvent, String
             "ORDER BY p.booking_id, confirmations.confirmed_at ASC NULLS LAST, p.id) " +
             "SELECT COUNT(*) FROM earliest_by_booking WHERE confirmed_at IS NULL", nativeQuery = true)
     long countBookingsMissingConfirmationTimestamp();
+
+    /** Dữ liệu thanh toán kèm phương thức và trạng thái dùng cho báo cáo tài chính quản trị. */
+    interface FinancialPaymentFact {
+        String getBookingId();
+        String getPaymentId();
+        LocalDateTime getConfirmedAt();
+        Double getRevenue();
+        String getMethod();
+        String getStatus();
+    }
+
+    /** Dữ liệu một khoản hoàn tiền đã hoàn tất trong khoảng thời gian báo cáo. */
+    interface CompletedRefundFact {
+        String getRefundId();
+        String getPaymentId();
+        String getBookingId();
+        Double getAmount();
+        LocalDateTime getRefundedAt();
+    }
+
+    /** Liệt kê thanh toán thành công kèm phương thức và trạng thái trong khoảng thời gian xác nhận. */
+    @Query(value = "WITH confirmations AS (SELECT aggregate_id, MIN(created_at) AS confirmed_at FROM outbox_events " +
+            "WHERE aggregate_type = 'PAYMENT' AND event_type = 'PAYMENT_COMPLETED' GROUP BY aggregate_id), " +
+            "earliest_by_booking AS (SELECT DISTINCT ON (p.booking_id) p.booking_id, p.id AS payment_id, " +
+            "confirmations.confirmed_at, p.amount, p.method, p.status FROM payments p LEFT JOIN confirmations ON confirmations.aggregate_id = p.id " +
+            "WHERE p.status IN ('SUCCESS', 'REFUNDED') ORDER BY p.booking_id, confirmations.confirmed_at ASC NULLS LAST, p.id) " +
+            "SELECT booking_id AS bookingId, payment_id AS paymentId, confirmed_at AS confirmedAt, amount AS revenue, " +
+            "method AS method, status AS status " +
+            "FROM earliest_by_booking WHERE confirmed_at >= :from AND confirmed_at < :to " +
+            "ORDER BY confirmed_at, booking_id LIMIT :limit", nativeQuery = true)
+    List<FinancialPaymentFact> findFinancialPaymentFactsInRange(@Param("from") LocalDateTime from,
+                                                                 @Param("to") LocalDateTime to,
+                                                                 @Param("limit") int limit);
+
+    /** Liệt kê các khoản hoàn tiền đã hoàn tất trong khoảng thời gian báo cáo. */
+    @Query(value = "SELECT r.id AS refundId, r.payment_id AS paymentId, p.booking_id AS bookingId, r.amount AS amount, " +
+            "COALESCE(r.updated_at, r.created_at) AS refundedAt " +
+            "FROM refunds r JOIN payments p ON p.id = r.payment_id " +
+            "WHERE r.status = 'COMPLETED' AND COALESCE(r.updated_at, r.created_at) >= :from " +
+            "AND COALESCE(r.updated_at, r.created_at) < :to " +
+            "ORDER BY COALESCE(r.updated_at, r.created_at), r.id LIMIT :limit", nativeQuery = true)
+    List<CompletedRefundFact> findCompletedRefundFactsInRange(@Param("from") LocalDateTime from,
+                                                               @Param("to") LocalDateTime to,
+                                                               @Param("limit") int limit);
+
+    /** Đếm các khoản hoàn tiền đã hoàn tất nhưng thiếu hoàn toàn mốc thời gian. */
+    @Query(value = "SELECT COUNT(*) FROM refunds r WHERE r.status = 'COMPLETED' AND r.updated_at IS NULL AND r.created_at IS NULL", nativeQuery = true)
+    long countUndatedCompletedRefunds();
 }

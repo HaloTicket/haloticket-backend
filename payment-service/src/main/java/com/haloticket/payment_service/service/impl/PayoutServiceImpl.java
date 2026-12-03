@@ -9,6 +9,7 @@ import com.haloticket.payment_service.repository.PayoutReconciliationRepository;
 import com.haloticket.payment_service.repository.OrganizerPayoutAccountRepository;
 import com.haloticket.payment_service.repository.PayoutQuoteRepository;
 import com.haloticket.payment_service.client.EventServiceClient;
+import com.haloticket.payment_service.client.EventServiceClient.PayoutEventMetadata;
 import com.haloticket.payment_service.client.UserServiceClient;
 import com.haloticket.payment_service.client.BookingServiceClient;
 import com.haloticket.payment_service.repository.OutboxEventRepository;
@@ -24,6 +25,9 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.List;
 import java.util.ArrayList;
 import java.util.Map;
@@ -137,6 +141,9 @@ public class PayoutServiceImpl implements PayoutService {
         OrganizerFinanceResponse.EventFinanceItem current = getOrganizerFinance(organizerId, authorization).getItems().stream()
                 .filter(i -> request.getEventId().equals(i.getEventId())).findFirst().orElseThrow(() -> new org.springframework.web.server.ResponseStatusException(
                         org.springframework.http.HttpStatus.NOT_FOUND));
+        if (current.getEligibility().getReasonCodes().contains("ORGANIZER_SUSPENDED")) {
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT, "ORGANIZER_SUSPENDED");
+        }
         if (!current.getEligibility().isEligible()
                 || request.getRequestedAmount() != Long.parseLong(current.getAvailableAmount())
                 || !quote.getGrossSnapshot().equals(Long.valueOf(current.getGrossCollected()))
@@ -202,6 +209,7 @@ public class PayoutServiceImpl implements PayoutService {
             if (!sourceMatchesBooking) reasons.add("PAYMENT_BOOKING_MISMATCH");
             if (!accountVerified) reasons.add("PAYOUT_ACCOUNT_UNVERIFIED");
             if (!organizerVerified) reasons.add("IDENTITY_VERIFICATION_REQUIRED");
+            if (event.isOrganizerSuspended()) reasons.add("ORGANIZER_SUSPENDED");
             if (available <= 0) reasons.add("NO_AVAILABLE_FUNDS");
             var eligibility = OrganizerFinanceResponse.Eligibility.builder().eligible(reasons.isEmpty()).reasonCodes(reasons).build();
             items.add(OrganizerFinanceResponse.EventFinanceItem.builder().eventId(event.getId()).title(event.getTitle())
@@ -590,24 +598,55 @@ public class PayoutServiceImpl implements PayoutService {
                 .stream().map(this::mapToResponse).collect(Collectors.toList());
     }
 
-    /** Liệt kê mọi lệnh rút cho admin, gắn tên sự kiện; lỗi khi gọi event-service thì bỏ qua tên sự kiện. */
+    /** Gắn nhãn từ dữ liệu mà admin có quyền xem, bao gồm sự kiện riêng tư và đã kết thúc. */
     @Override
-    public List<PayoutResponse> getAllAdminPayouts() {
-        Map<String, String> eventNames;
-        try {
-            eventNames = eventServiceClient.getAllEvents().stream()
-                    .filter(event -> event.getId() != null)
-                    .collect(Collectors.toMap(EventFinanceSource::getId, EventFinanceSource::getTitle, (first, ignored) -> first));
-        } catch (Exception ignored) {
-            eventNames = Map.of();
+    public List<PayoutResponse> getAllAdminPayouts(String authorization) {
+        List<Payout> payouts = payoutRepository.findAll();
+        List<String> eventIds = payouts.stream().map(Payout::getEventId)
+                .filter(id -> id != null && !id.isBlank()).distinct().toList();
+        Map<String, List<PayoutEventMetadata>> events = new HashMap<>();
+        int batchSize = 500;
+        for (int start = 0; start < eventIds.size(); start += batchSize) {
+            var ids = new HashSet<>(eventIds.subList(start, Math.min(start + batchSize, eventIds.size())));
+            for (PayoutEventMetadata event : readPayoutMetadata(authorization, ids)) {
+                events.computeIfAbsent(event.id(), ignored -> new ArrayList<>()).add(event);
+            }
         }
-        final Map<String, String> resolvedEventNames = eventNames;
-        return payoutRepository.findAll().stream()
-                .map(payout -> {
-                    PayoutResponse response = mapToResponse(payout);
-                    response.setEventName(resolvedEventNames.get(payout.getEventId()));
-                    return response;
-                }).collect(Collectors.toList());
+        return payouts.stream().map(payout -> mapAdminResponse(payout, events.getOrDefault(payout.getEventId(), List.of()))).toList();
+    }
+
+    @Override
+    public PayoutResponse getAdminPayout(String payoutId, String authorization) {
+        Payout payout = payoutRepository.findById(payoutId).orElseThrow(() ->
+                new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND));
+        String eventId = payout.getEventId();
+        List<PayoutEventMetadata> matches = eventId == null || eventId.isBlank() ? List.of() :
+                readPayoutMetadata(authorization, Set.of(eventId)).stream()
+                        .filter(candidate -> eventId.equals(candidate.id())).toList();
+        return mapAdminResponse(payout, matches);
+    }
+
+    private List<PayoutEventMetadata> readPayoutMetadata(String authorization, Set<String> eventIds) {
+        try {
+            return eventServiceClient.getPayoutMetadata(authorization, eventIds);
+        } catch (feign.FeignException ignored) {
+            // Metadata không được làm gián đoạn hàng đợi chi trả.
+            return List.of();
+        }
+    }
+
+    private PayoutResponse mapAdminResponse(Payout payout, List<PayoutEventMetadata> matches) {
+        PayoutResponse response = mapToResponse(payout);
+        if (matches.isEmpty()) return response;
+        response.setEventName(matches.getFirst().title());
+        if (payout.getOrganizerUserId() != null) {
+            List<String> names = matches.stream()
+                    .filter(candidate -> payout.getOrganizerUserId().equals(candidate.organizerUserId()))
+                    .map(PayoutEventMetadata::organizerName).filter(name -> name != null && !name.isBlank())
+                    .distinct().limit(2).toList();
+            if (names.size() == 1) response.setOrganizerName(names.getFirst());
+        }
+        return response;
     }
 
     /** Liệt kê các lệnh rút của một organizer. */
