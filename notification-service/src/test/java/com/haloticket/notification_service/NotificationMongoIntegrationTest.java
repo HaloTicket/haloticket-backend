@@ -2,6 +2,7 @@ package com.haloticket.notification_service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.haloticket.notification_service.client.RecipientDirectory;
+import com.haloticket.notification_service.client.AnnouncementDirectoryClient.RecipientContact;
 import com.haloticket.notification_service.client.TicketOwnerClient.Ownership;
 import com.haloticket.notification_service.client.AnnouncementScanClient;
 import com.haloticket.notification_service.client.EventAnnouncementScopeClient;
@@ -61,8 +62,10 @@ import java.util.Date;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Future;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.*;
@@ -223,6 +226,59 @@ class NotificationMongoIntegrationTest {
         assertThat(personal.getUserId()).isEqualTo("user-200");
         verify(stomp, never()).convertAndSend(eq("/topic/admin-notifications"), any(Object.class));
         assertThat(announcements.enqueue("admin-2", request).id()).isNotEqualTo(job.id());
+    }
+
+    @Test
+    void emailIsQueuedAfterInboxAndAnExpiredEmailLeaseResumesWithoutRepeatingRecordedSends() throws Exception {
+        var job = announcements.enqueue("admin-1", new AnnouncementRequest(UUID.randomUUID().toString(),
+                "Maintenance", "Delivery started", NotificationPriority.NORMAL, new Audience(Kind.ALL, null, null), true));
+        when(directory.activeAccounts(any(), eq(""), eq(200))).thenReturn(List.of("user-1", "user-2", "user-3"));
+        when(directory.recipientContacts(List.of("user-2", "user-3"))).thenReturn(Map.of(
+                "user-2", new RecipientContact("user-2", "user-2@example.test", "User 2")));
+
+        worker.runNext();
+        verifyNoInteractions(emailSender);
+        assertThat(announcements.get(job.id()).status()).isEqualTo(AdminAnnouncement.Status.PROCESSING);
+        assertThat(announcements.get(job.id()).deliveredCount()).isEqualTo(3);
+        assertThat(jobs.claim()).isNull();
+
+        var claimed = jobs.claimEmail();
+        assertThat(claimed).isNotNull();
+        assertThat(jobs.claimEmail()).isNull();
+        var recipients = jobs.pendingEmailRecipients(claimed, 50);
+        jobs.markEmailSent(recipients.getFirst());
+        mongo.updateFirst(id(job.id()), Update.update("leaseUntil", Instant.now().minusSeconds(1)), AdminAnnouncement.class);
+
+        var smtpStarted = new CountDownLatch(1);
+        var smtpRelease = new CountDownLatch(1);
+        doAnswer(call -> {
+            smtpStarted.countDown();
+            assertThat(smtpRelease.await(10, TimeUnit.SECONDS)).isTrue();
+            return null;
+        }).when(emailSender).sendAdminAnnouncement(eq("user-2@example.test"), anyString(), anyString(), anyString(), any());
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            var mail = executor.submit(worker::runNextEmail);
+            try {
+                assertThat(smtpStarted.await(10, TimeUnit.SECONDS)).isTrue();
+                assertThat(announcements.get(job.id()).status()).isEqualTo(AdminAnnouncement.Status.PROCESSING);
+
+                when(directory.activeAccount(eq("user-4"), any())).thenReturn("user-4");
+                var next = announcements.enqueue("admin-1", request(new Audience(Kind.USER, "user-4", null)));
+                worker.runNext();
+                assertThat(announcements.get(next.id()).status()).isEqualTo(AdminAnnouncement.Status.COMPLETED);
+            } finally {
+                smtpRelease.countDown();
+            }
+            mail.get(10, TimeUnit.SECONDS);
+        }
+
+        var result = announcements.get(job.id());
+        assertThat(result.status()).isEqualTo(AdminAnnouncement.Status.COMPLETED);
+        assertThat(result.emailDeliveredCount()).isEqualTo(2L);
+        assertThat(result.emailFailedCount()).isEqualTo(1L);
+        assertThat(repository.count()).isEqualTo(4);
+        verify(emailSender).sendAdminAnnouncement("user-2@example.test", "User 2", "Maintenance", "Delivery started", NotificationPriority.NORMAL);
+        verifyNoMoreInteractions(emailSender);
     }
 
     @Test

@@ -57,7 +57,8 @@ public class AdminAnnouncementService {
         if (job.getPayload() != null && job.getPayload().emailEnabled()) {
             long emailDelivered = store.countEmailStatus(job.getId(), job.getSnapshotId(), AnnouncementRecipient.EMAIL_SENT);
             long emailFailed = store.countEmailStatus(job.getId(), job.getSnapshotId(), AnnouncementRecipient.EMAIL_FAILED);
-            return new AnnouncementResponse(job.getId(), job.getStatus(), job.getRecipientCount(), delivered,
+            var status = job.isEmailPending() ? AdminAnnouncement.Status.PROCESSING : job.getStatus();
+            return new AnnouncementResponse(job.getId(), status, job.getRecipientCount(), delivered,
                     job.getErrorCode(), true, emailDelivered, emailFailed);
         }
         return new AnnouncementResponse(job.getId(), job.getStatus(), job.getRecipientCount(), delivered, job.getErrorCode());
