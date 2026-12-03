@@ -22,6 +22,7 @@ import com.haloticket.event_service.event.repository.EventOrganizerRepository;
 import com.haloticket.event_service.event.repository.EventRepository;
 import com.haloticket.event_service.interaction.document.InteractionMediaDocument;
 import com.haloticket.event_service.interaction.document.InteractionReportDocument;
+import com.haloticket.event_service.interaction.document.InteractionRisk;
 import com.haloticket.event_service.interaction.document.ReviewDocument;
 import com.haloticket.event_service.interaction.model.InteractionModel.ReportReason;
 import com.haloticket.event_service.interaction.model.InteractionModel.ReportStatus;
@@ -58,6 +59,9 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.index.IndexInfo;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.http.MediaType;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -67,6 +71,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.*;
 import java.util.concurrent.*;
@@ -99,6 +104,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "interaction.cache.enabled=false",
         "interaction.rate-limit.enabled=false",
         "interaction.notification.outbox-poll-ms=600000",
+        "interaction.risk.worker-enabled=false",
         "spring.kafka.bootstrap-servers=127.0.0.1:1",
         "spring.kafka.listener.auto-startup=false",
         "spring.security.oauth2.resourceserver.jwt.issuer-uri=https://issuer.example",
@@ -440,6 +446,129 @@ class InteractionMongoIntegrationTest {
                 .andExpect(jsonPath("$.items[0].targetId").value("review-a"))
                 .andExpect(jsonPath("$.items[0].reporterId").value("reporter-1"))
                 .andExpect(jsonPath("$.items[0].pendingGroupCount").value(2));
+    }
+
+    @Test
+    void adminRiskFiltersAndSortsContentAndReportsBeforePagination() throws Exception {
+        Instant createdAt = Instant.parse("2026-01-01T00:00:00Z");
+        CommentDocument legacy = createRiskTestComment("Legacy", createdAt);
+        CommentDocument high = createRiskTestComment("High", createdAt.plusSeconds(1));
+        CommentDocument low = createRiskTestComment("Low", createdAt.plusSeconds(2));
+        setCommentRisk(high.getId(), "assessment-high", 90, "HIGH");
+        setCommentRisk(low.getId(), "assessment-low", 10, "LOW");
+
+        for (String direction : List.of("ASC", "DESC")) {
+            mvc.perform(as(get("/api/admin/interactions/comments")
+                            .param("sortBy", "riskScore").param("sortDirection", direction).param("pageSize", "1"), "admin1"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.totalItems").value(3))
+                    .andExpect(jsonPath("$.items[0].risk.risk_score").value("ASC".equals(direction) ? 10 : 90));
+            mvc.perform(as(get("/api/admin/interactions/comments")
+                            .param("sortBy", "riskScore").param("sortDirection", direction)
+                            .param("pageSize", "1").param("page", "2"), "admin1"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.items[0].id").value(legacy.getId()));
+        }
+        mvc.perform(as(get("/api/admin/interactions/comments").param("risk", "HIGH"), "admin1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalItems").value(1))
+                .andExpect(jsonPath("$.items[0].id").value(high.getId()));
+        mvc.perform(as(get("/api/admin/interactions/comments").param("risk", "UNSCORED"), "admin1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalItems").value(1))
+                .andExpect(jsonPath("$.items[0].id").value(legacy.getId()));
+        mvc.perform(as(get("/api/admin/interactions/reports").param("risk", "invalid"), "admin1"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_RISK_FILTER"));
+
+        JsonNode customerReport = performJson(as(post("/api/interactions/reports")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(Map.of(
+                        "targetType", "COMMENT", "targetId", high.getId(), "reason", "SPAM"))), "c1"), 201);
+        assertThat(customerReport.has("risk")).isFalse();
+        String reportId = customerReport.get("id").asText();
+        mongoTemplate.save(InteractionReportDocument.builder().targetType(ReportTargetType.COMMENT)
+                .targetId(high.getId()).reporterId("later-reporter").status(ReportStatus.RESOLVED)
+                .reason(ReportReason.SPAM).createdAt(Instant.now().plusSeconds(10)).build());
+        mongoTemplate.save(InteractionReportDocument.builder().targetType(ReportTargetType.COMMENT)
+                .targetId(low.getId()).reporterId("reporter-low").status(ReportStatus.PENDING)
+                .description("HIGH 99").reason(ReportReason.SPAM).createdAt(createdAt).build());
+
+        mvc.perform(as(get("/api/admin/interactions/reports")
+                        .param("sortBy", "riskScore").param("pageSize", "1"), "admin1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalItems").value(2))
+                .andExpect(jsonPath("$.items[0].id").value(reportId))
+                .andExpect(jsonPath("$.items[0].pendingGroupCount").value(1))
+                .andExpect(jsonPath("$.items[0].risk.risk_score").value(90));
+        mvc.perform(as(get("/api/admin/interactions/reports")
+                        .param("grouped", "false").param("risk", " high ").param("pageSize", "1"), "admin1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalItems").value(2))
+                .andExpect(jsonPath("$.items[0].targetId").value(high.getId()));
+    }
+
+    @Test
+    void moderationAuditKeepsTheAssessmentUsedForTheAction() throws Exception {
+        CommentDocument parent = createRiskTestComment("Question", Instant.now());
+        setCommentRisk(parent.getId(), "parent-assessment", 15, "LOW");
+        CommentDocument comment = createRiskTestComment("Reported comment", Instant.now());
+        mongoTemplate.updateFirst(Query.query(Criteria.where("_id").is(comment.getId())),
+                Update.update("parentId", parent.getId()), CommentDocument.class);
+        setCommentRisk(comment.getId(), "original-assessment", 91, "HIGH");
+        String detailUrl = "/api/admin/interactions/COMMENT/" + comment.getId();
+
+        mvc.perform(as(patch(detailUrl + "/hide").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"Confirmed spam\"}"), "admin1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.risk.risk_score").value(91))
+                .andExpect(jsonPath("$.auditLogs[0].riskId").value("original-assessment"))
+                .andExpect(jsonPath("$.auditLogs[0].riskScore").value(91))
+                .andExpect(jsonPath("$.auditLogs[0].riskLevel").value("HIGH"));
+
+        setCommentRisk(comment.getId(), "updated-assessment", 15, "LOW");
+        mvc.perform(as(get(detailUrl + "/audit-logs"), "admin1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].riskId").value("original-assessment"))
+                .andExpect(jsonPath("$[0].riskScore").value(91));
+
+        mvc.perform(as(patch(detailUrl + "/restore").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"Restored after correction\"}"), "admin1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.auditLogs[0].riskId").value("updated-assessment"));
+        CommentDocument refreshedParent = mongoTemplate.findById(parent.getId(), CommentDocument.class);
+        assertThat(refreshedParent.getReplyCount()).isEqualTo(1);
+        assertThat(refreshedParent.getRisk().id()).isEqualTo("parent-assessment");
+    }
+
+    @Test
+    void adminsCanQueueAndReviewAnInteractionRiskAlert() throws Exception {
+        CommentDocument comment = createRiskTestComment("Risk alert", Instant.now());
+        String riskUrl = "/api/admin/interactions/COMMENT/" + comment.getId() + "/risk";
+        mvc.perform(as(post(riskUrl + "/rescan"), "c1")).andExpect(status().isForbidden());
+        mvc.perform(as(post(riskUrl + "/rescan"), "admin1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("QUEUED"));
+
+        setCommentRisk(comment.getId(), "alert-assessment", 91, "HIGH");
+        mongoTemplate.updateFirst(Query.query(Criteria.where("_id").is(comment.getId())),
+                Update.update("risk.alertStatus", "PENDING"), CommentDocument.class);
+        mvc.perform(as(get("/api/admin/interactions/risk/alerts")
+                        .param("targetType", "EVENT_QUESTION").param("reviewStatus", "PENDING"), "admin1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalItems").value(1))
+                .andExpect(jsonPath("$.items[0].targetId").value(comment.getId()));
+
+        mvc.perform(as(patch(riskUrl + "/alert-assessment/review"), "admin1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.alertStatus").value("REVIEWED"));
+        assertThat(mongoTemplate.findById(comment.getId(), CommentDocument.class).getStatus())
+                .isEqualTo(CommentStatus.PUBLISHED);
+    }
+
+    private CommentDocument createRiskTestComment(String content, Instant createdAt) {
+        return mongoTemplate.save(CommentDocument.builder()
+                .targetType(CommentTargetType.EVENT).targetId(eventA.getId()).authorType(CommentAuthorType.USER)
+                .authorId("u-c2").status(CommentStatus.PUBLISHED).content(content).createdAt(createdAt).build());
+    }
+
+    private void setCommentRisk(String id, String assessmentId, int score, String level) {
+        mongoTemplate.updateFirst(Query.query(Criteria.where("_id").is(id)),
+                Update.update("risk", new InteractionRisk(assessmentId, "COMPLETE", score, level, true,
+                        Instant.now(), null, null, null, null, null, null, null, 0)),
+                CommentDocument.class);
     }
 
     @Test

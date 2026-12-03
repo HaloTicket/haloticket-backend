@@ -8,6 +8,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.mongodb.MongoDatabaseFactory;
 import org.springframework.data.mongodb.MongoTransactionManager;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.function.Supplier;
@@ -16,7 +17,7 @@ import java.util.function.Supplier;
  * Bao bọc {@link MongoTransactionManager} trong một helper nội bộ mà KHÔNG đăng ký bean
  * {@code PlatformTransactionManager} riêng (tránh làm hỏng cơ chế tự chọn JPA TransactionManager cho {@code @Transactional}).
  * Kiểm tra một lần từ lệnh {@code hello} của MongoDB xem có replica set hoặc {@code mongos} hay không;
- * khi đã bật transaction thì lỗi giữa chừng sẽ lan truyền nguyên vẹn để rollback chứ không bao giờ fallback chạy lại ngoài transaction.
+ * Lỗi ghi đồng thời được thử lại trong giao dịch mới. Các lỗi khác được trả về nguyên vẹn, không chạy lại ngoài giao dịch.
  */
 @Component
 @Slf4j
@@ -57,7 +58,14 @@ public class InteractionMongoTx {
         if (transactionTemplate == null || !isTransactionsSupported()) {
             return action.get();
         }
-        return transactionTemplate.execute(status -> action.get());
+        boolean joinsTransaction = TransactionSynchronizationManager.hasResource(databaseFactory);
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return transactionTemplate.execute(status -> action.get());
+            } catch (RuntimeException failure) {
+                if (joinsTransaction || attempt >= 3 || !isWriteConflict(failure)) throw failure;
+            }
+        }
     }
 
     public void run(Runnable action) {
