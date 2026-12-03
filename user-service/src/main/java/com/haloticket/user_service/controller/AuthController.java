@@ -77,12 +77,16 @@ public class AuthController {
         return ResponseEntity.noContent().build();
     }
 
-    /** Đăng nhập bằng email và mật khẩu, trả token đăng nhập. */
+    /** Đăng nhập bằng email, mật khẩu và mã OTP (nếu bật 2FA/MFA), trả token đăng nhập. */
     @PostMapping("/login")
     public ResponseEntity<AuthResponses.Login> login(@RequestBody LoginRequest request) {
         validateEmail(request.email());
         requireText(request.password(), "password");
-        return ResponseEntity.ok(service.login(new AuthRequests.Login(request.email(), request.password())));
+        String otp = request.otp() == null || request.otp().isBlank() ? null : request.otp().trim();
+        if (otp != null && !otp.matches("[0-9]{6,8}")) {
+            throw new AuthApplicationService.AuthException("INVALID_OTP", "Verification code must be 6 to 8 digits", 400);
+        }
+        return ResponseEntity.ok(service.login(new AuthRequests.Login(request.email(), request.password(), otp)));
     }
 
     /** Làm mới token từ refresh token. */
@@ -146,8 +150,10 @@ public class AuthController {
     public record OtpVerifyRequest(String challengeId, String otp) {}
     /** Nội dung yêu cầu đặt lại mật khẩu: token đặt lại và mật khẩu mới. */
     public record PasswordResetRequest(String resetToken, String password) {}
-    /** Nội dung yêu cầu đăng nhập: email và mật khẩu. */
-    public record LoginRequest(String email, String password) {}
+    /** Nội dung yêu cầu đăng nhập: email, mật khẩu và mã OTP tùy chọn (khi bật 2FA/MFA). */
+    public record LoginRequest(String email, String password, String otp) {
+        public LoginRequest(String email, String password) { this(email, password, null); }
+    }
     /** Nội dung yêu cầu làm mới token: refresh token và mã client. */
     public record RefreshRequest(String refreshToken, String clientId) {}
 

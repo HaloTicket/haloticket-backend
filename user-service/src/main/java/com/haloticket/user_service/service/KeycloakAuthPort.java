@@ -30,6 +30,10 @@ public interface KeycloakAuthPort {
     void changePassword(String keycloakUserId, String newPassword);
     /** Đăng nhập bằng email và mật khẩu, trả về bộ token. */
     AuthResponses.Login login(String email, String password);
+    /** Đăng nhập bằng email, mật khẩu và mã OTP (khi tài khoản bật 2FA/MFA). */
+    default AuthResponses.Login login(String email, String password, String otp) {
+        return login(email, password);
+    }
     /** Đổi refresh token lấy bộ token mới cho client chỉ định. */
     AuthResponses.Login refresh(String refreshToken, String clientId);
 }
