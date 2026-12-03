@@ -10,6 +10,8 @@ import com.haloticket.event_service.event.repository.EventRepository;
 import com.haloticket.event_service.member.model.StaffAssignmentStatus;
 import com.haloticket.event_service.member.model.StaffRole;
 import com.haloticket.event_service.member.repository.StaffAssignmentRepository;
+import com.haloticket.event_service.organizer.authz.OrganizerAccessService;
+import com.haloticket.event_service.organizer.service.OrganizerOperationalStatus;
 import com.haloticket.event_service.shared.client.BookingInternalServiceClient;
 import com.haloticket.event_service.shared.client.BookingStatsResponse;
 import com.haloticket.event_service.shared.client.OrganizerEligibilityResponse;
@@ -134,6 +136,8 @@ class EventApprovalService {
         if (previous == EventApprovalStatus.APPROVED) return responseMapper.toEventResponse(event);
         requirePending(previous);
 
+        if (catalogWriter == null) OrganizerOperationalStatus.requireOperational(OrganizerOperationalStatus.primaryOrganizer(event));
+        else catalogWriter.requireOperationalOrganizer(OrganizerAccessService.resolvePrimaryOrganizerId(event));
         boolean registration = Boolean.TRUE.equals(event.getRegisterNewOrganizer());
         if (registration) {
             if (Boolean.FALSE.equals(event.getDraftPayoutSynced())) {
@@ -144,6 +148,7 @@ class EventApprovalService {
         event.setEventApprovalStatus(EventApprovalStatus.APPROVED);
         if (previous != EventApprovalStatus.UPDATE_PENDING) {
             event.setEventStatus(EventStatus.APPROVED);
+            if (event.getSalesAuthorizedAt() == null) event.setSalesAuthorizedAt(Instant.now());
         }
         if (!Boolean.FALSE.equals(event.getDraftPayoutSynced())) {
             event.setDraftPayoutData(null);

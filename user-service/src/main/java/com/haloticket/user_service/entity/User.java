@@ -5,6 +5,7 @@ import com.haloticket.user_service.enums.Role;
 import com.haloticket.user_service.enums.UserStatus;
 import jakarta.persistence.*;
 import lombok.*;
+import org.hibernate.annotations.DynamicUpdate;
 
 import java.time.LocalDateTime;
 import java.util.Set;
@@ -12,6 +13,7 @@ import com.haloticket.user_service.config.GenderConverter;
 
 /** Người dùng của hệ thống, liên kết với tài khoản Keycloak qua {@code keycloakId}, kèm vai trò và hồ sơ eKYC. */
 @Entity
+@DynamicUpdate
 @Table(name = "users")
 @Getter
 @Setter
@@ -56,6 +58,15 @@ public class User {
 
     @Column(name = "last_login_at")
     private LocalDateTime lastLoginAt;
+
+    @Column(name = "admin_show_toasts")
+    private Boolean adminShowToasts;
+
+    @Column(name = "admin_muted_toast_topics")
+    private String adminMutedToastTopics;
+
+    @Column(name = "admin_setup_required")
+    private Boolean adminSetupRequired;
 
     @Column(name = "created_at", updatable = false)
     private LocalDateTime createdAt;

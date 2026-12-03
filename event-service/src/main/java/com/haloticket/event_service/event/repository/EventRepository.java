@@ -1,5 +1,7 @@
 package com.haloticket.event_service.event.repository;
 
+import com.haloticket.event_service.event.dto.PayoutEventMetadata;
+
 import com.haloticket.event_service.event.entity.Event;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -82,6 +84,17 @@ public interface EventRepository extends JpaRepository<Event, String>, JpaSpecif
     @Query("SELECT DISTINCT e FROM Event e LEFT JOIN FETCH e.organizers WHERE e.id IN :ids")
     List<Event> findByIdInWithOrganizers(@Param("ids") Collection<String> ids);
 
+    /** Chỉ lấy nhãn cần cho đối soát, không dựng nội dung sự kiện hoặc truy vấn dịch vụ vé. */
+    @Query("""
+            SELECT DISTINCT new com.haloticket.event_service.event.dto.PayoutEventMetadata(
+                e.id, e.title, COALESCE(o.userId, legacy.userId), COALESCE(o.name, legacy.name))
+            FROM Event e
+            LEFT JOIN EventOrganizer o ON o.id = e.primaryOrganizerId
+            LEFT JOIN e.organizers legacy ON o.id IS NULL
+            WHERE e.id IN :ids AND e.draftDeletedAt IS NULL
+            """)
+    List<PayoutEventMetadata> findPayoutMetadata(@Param("ids") Collection<String> ids);
+
     /** Các sự kiện có khóa BTC chính là {@code primaryOrganizerId}. */
     List<Event> findByPrimaryOrganizerId(String primaryOrganizerId);
 
@@ -91,6 +104,13 @@ public interface EventRepository extends JpaRepository<Event, String>, JpaSpecif
     /** Lấy mọi sự kiện thuộc về một BTC (qua khóa chính hoặc liên kết kế thừa). */
     @Query("SELECT DISTINCT e FROM Event e LEFT JOIN e.organizers o WHERE e.primaryOrganizerId = :orgId OR o.id = :orgId")
     List<Event> findByOrganizerReference(@Param("orgId") String orgId);
+
+    @Query("""
+            select count(distinct e.id) from Event e left join e.organizers legacy
+            where e.draftDeletedAt is null and (e.primaryOrganizerId = :orgId or
+              (e.primaryOrganizerId is null and legacy.id = :orgId and size(e.organizers) = 1))
+            """)
+    long countByOwningOrganizer(@Param("orgId") String orgId);
 
     /** Lấy các sự kiện công khai của một BTC, sắp xếp theo thời gian bắt đầu giảm dần. */
     @Query("SELECT DISTINCT e FROM Event e LEFT JOIN e.organizers o "

@@ -2,6 +2,7 @@ package com.haloticket.user_service.config;
 
 import com.haloticket.user_service.controller.AdminUserController;
 import com.haloticket.user_service.controller.InternalUserController;
+import com.haloticket.user_service.dto.request.AdminUserProfileUpdateRequest;
 import com.haloticket.user_service.enums.Role;
 import com.haloticket.user_service.service.AdminUserManagementService;
 import com.haloticket.user_service.service.UserService;
@@ -14,6 +15,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 import org.springframework.http.MediaType;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.test.context.TestPropertySource;
@@ -25,6 +27,7 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 import org.springframework.web.servlet.config.annotation.EnableWebMvc;
 
+import java.time.LocalDate;
 import java.util.List;
 
 import static org.mockito.ArgumentMatchers.any;
@@ -39,6 +42,7 @@ import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -65,7 +69,7 @@ class UserAdminAuthorizationTest {
     @BeforeEach
     void setUp() {
         reset(userService, management);
-        when(userService.getAdminUsers(any(), any(), any(), any(), any(Pageable.class))).thenReturn(new PageImpl<>(List.of(), PageRequest.of(0, 10), 0));
+        when(userService.getAdminUsers(any(), any(), any(), any(), any(), any(), any(Pageable.class))).thenReturn(new PageImpl<>(List.of(), PageRequest.of(0, 10), 0));
         mockMvc = MockMvcBuilders.webAppContextSetup(context).apply(springSecurity()).build();
     }
 
@@ -86,6 +90,36 @@ class UserAdminAuthorizationTest {
             }
             mockMvc.perform(request(call[0], call[1], token("ROLE_USER", "ROLE_ADMIN"))).andExpect(status().is2xxSuccessful());
         }
+    }
+
+    @Test
+    void adminListBindsJoinDatesAndUsesStableSorting() throws Exception {
+        mockMvc.perform(get("/api/users/admin").with(token("ROLE_ADMIN"))
+                .param("query", "test").param("role", "STAFF").param("status", "ACTIVE")
+                .param("fromDate", "2026-11-01").param("toDate", "2026-11-30")
+                .param("sort", "name-desc").param("page", "2"))
+                .andExpect(status().isOk());
+        verify(userService).getAdminUsers("test", "ACTIVE", "ALL", "STAFF",
+                LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 30),
+                PageRequest.of(1, 10, Sort.by(Sort.Direction.DESC, "fullName").and(Sort.by("id"))));
+
+        mockMvc.perform(get("/api/users/admin").with(token("ROLE_ADMIN"))
+                .param("fromDate", "2026-12-01").param("toDate", "2026-11-30"))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void onlyAdminsCanEditUserProfiles() throws Exception {
+        String path = "/api/users/admin/" + ID + "/profile";
+        String payload = "{\"fullName\":\"Updated Name\",\"phoneNumber\":\"\",\"roles\":[\"STAFF\"],\"status\":\"ACTIVE\"}";
+        mockMvc.perform(patch(path).contentType(MediaType.APPLICATION_JSON).content(payload))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(patch(path).with(token("ROLE_USER")).contentType(MediaType.APPLICATION_JSON).content(payload))
+                .andExpect(status().isForbidden());
+        verifyNoInteractions(management);
+        mockMvc.perform(patch(path).with(token("ROLE_ADMIN")).contentType(MediaType.APPLICATION_JSON).content(payload))
+                .andExpect(status().isNoContent());
+        verify(management).updateProfile(any(), eq(ID), eq(new AdminUserProfileUpdateRequest("Updated Name", "", java.util.Set.of(Role.STAFF), com.haloticket.user_service.enums.UserStatus.ACTIVE, null)));
     }
 
     @Test

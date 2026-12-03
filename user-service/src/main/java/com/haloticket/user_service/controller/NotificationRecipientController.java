@@ -88,6 +88,18 @@ public class NotificationRecipientController {
         return users.findActiveUserIdsByRole(Role.ADMIN, UserStatus.ACTIVE, PageRequest.of(0, limit));
     }
 
+    /** Trả về email và họ tên của danh sách mã người dùng theo lô để dịch vụ thông báo gửi email. */
+    @PostMapping("/contacts")
+    public List<RecipientContact> contacts(@RequestHeader(name = TOKEN_HEADER, required = false) String token,
+                                           @RequestBody List<String> ids) {
+        requireInternal(token);
+        if (ids == null || ids.isEmpty()) return List.of();
+        if (ids.size() > MAX_PAGE) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "INVALID_PAGE_SIZE");
+        return users.findRecipientContactsByIds(ids).stream()
+                .map(c -> new RecipientContact(c.getId(), c.getEmail(), c.getFullName()))
+                .toList();
+    }
+
     private void requireInternal(String token) {
         if (internalToken.length == 0 || token == null
                 || !MessageDigest.isEqual(internalToken, token.getBytes(StandardCharsets.UTF_8))) {
@@ -104,4 +116,6 @@ public class NotificationRecipientController {
     }
 
     public record Account(String id) {}
+
+    public record RecipientContact(String id, String email, String fullName) {}
 }

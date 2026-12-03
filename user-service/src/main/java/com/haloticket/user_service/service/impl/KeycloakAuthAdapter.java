@@ -24,6 +24,9 @@ import org.springframework.web.client.RestClient;
 import java.net.URI;
 import java.security.SecureRandom;
 import java.time.Instant;
+import java.util.Map;
+import org.springframework.web.server.ResponseStatusException;
+import org.springframework.http.HttpStatus;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -266,9 +269,134 @@ public class KeycloakAuthAdapter implements KeycloakAuthPort {
         }
     }
 
+    private record CredentialType(String type, Long createdDate) {}
+    private record ProviderSession(String id, String ipAddress, Long start, Long lastAccess, Map<String, String> clients) {}
+
+    private String realmAdminUrl() {
+        return properties.authServerUrl() + "/admin/realms/" + properties.realm();
+    }
+
+    @Override
+    public void setAdminRole(String subject, boolean granted) {
+        try {
+            String token = obtainAdminToken();
+            String mappings = "role-mappings/realm";
+            var role = accountList(subject, mappings, new ParameterizedTypeReference<List<KeycloakRoleRepresentation>>() {}, token)
+                    .stream().filter(value -> "ROLE_ADMIN".equals(value.name())).findFirst();
+            if (role.isPresent() == granted) return;
+            KeycloakRoleRepresentation change = granted
+                    ? accountList(subject, mappings + "/available", new ParameterizedTypeReference<List<KeycloakRoleRepresentation>>() {}, token)
+                            .stream().filter(value -> "ROLE_ADMIN".equals(value.name())).findFirst()
+                            .orElseThrow(() -> new IllegalStateException("Missing assignable Keycloak administrator role"))
+                    : role.orElseThrow();
+            restClient.method(granted ? org.springframework.http.HttpMethod.POST : org.springframework.http.HttpMethod.DELETE)
+                    .uri(realmAdminUrl() + "/users/{subject}/role-mappings/realm", subject)
+                    .header("Authorization", "Bearer " + token).contentType(MediaType.APPLICATION_JSON)
+                    .body(List.of(change)).retrieve().toBodilessEntity();
+        } catch (RuntimeException failure) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "IDENTITY_PROVIDER_UNAVAILABLE", failure);
+        }
+    }
+
+    @Override
+    public void revokeSessions(String subject) {
+        try {
+            restClient.post().uri(realmAdminUrl() + "/users/{subject}/logout", subject)
+                    .header("Authorization", "Bearer " + obtainAdminToken()).retrieve().toBodilessEntity();
+        } catch (RuntimeException failure) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "SESSION_REVOCATION_UNAVAILABLE");
+        }
+    }
+
+    private <T> List<T> accountList(String subject, String resource, ParameterizedTypeReference<List<T>> shape, String token) {
+        var result = restClient.get().uri(realmAdminUrl() + "/users/{subject}/" + resource, subject)
+                .header("Authorization", "Bearer " + token).retrieve().body(shape);
+        if (result == null) throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "IDENTITY_PROVIDER_ERROR");
+        return result;
+    }
+
+    @Override
+    public AccountSecurity accountSecurity(String subject, String current) {
+        try {
+            String token = obtainAdminToken();
+            var otp = accountList(subject, "credentials", new ParameterizedTypeReference<List<CredentialType>>() {}, token)
+                    .stream().filter(value -> "otp".equals(value.type())).toList();
+            var activatedAt = otp.stream().map(value -> instant(value.createdDate()))
+                    .filter(java.util.Objects::nonNull).min(Instant::compareTo).orElse(null);
+            var sessions = accountList(subject, "sessions", new ParameterizedTypeReference<List<ProviderSession>>() {}, token)
+                    .stream().filter(value -> value.id() != null).map(value -> new SessionDetails(value.id(),
+                            maskAddress(value.ipAddress()), instant(value.start()), instant(value.lastAccess()),
+                            value.id().equals(current), value.clients() == null ? List.of() : value.clients().values().stream().sorted().toList()))
+                    .toList();
+            return new AccountSecurity(!otp.isEmpty(), sessions.stream().anyMatch(SessionDetails::current), sessions, activatedAt);
+        } catch (RuntimeException failure) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "IDENTITY_PROVIDER_UNAVAILABLE");
+        }
+    }
+
+    @Override
+    public void revokeOtherSessions(String subject, String current, String requested) {
+        var sessions = accountSecurity(subject, current);
+        if (!sessions.currentSessionKnown()) throw new ResponseStatusException(HttpStatus.CONFLICT, "CURRENT_SESSION_REQUIRED");
+        var targets = sessions.sessions().stream().filter(value -> !value.current())
+                .filter(value -> requested == null || requested.equals(value.id())).toList();
+        if (requested != null && targets.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "SESSION_NOT_FOUND");
+        for (var session : targets) {
+            try {
+                restClient.delete().uri(realmAdminUrl() + "/sessions/{id}", session.id())
+                        .header("Authorization", "Bearer " + obtainAdminToken()).retrieve().toBodilessEntity();
+            } catch (HttpClientErrorException.NotFound ignored) {
+                // The session already ended.
+            } catch (RuntimeException failure) {
+                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "SESSION_REVOCATION_UNAVAILABLE");
+            }
+        }
+    }
+
+    private static Instant instant(Long millis) {
+        return millis == null || millis <= 0 ? null : Instant.ofEpochMilli(millis);
+    }
+
+    static String maskAddress(String address) {
+        if (address == null || address.isBlank()) return null;
+        if (address.contains(":")) return address.split(":", -1)[0] + ":…";
+        int lastDot = address.lastIndexOf('.');
+        return lastDot < 0 ? "…" : address.substring(0, lastDot + 1) + "…";
+    }
+
     /** Đăng nhập bằng grant {@code password}; sai thông tin thì báo HTTP 401 {@code INVALID_CREDENTIALS}. */
     @Override
     public AuthResponses.Login login(String email, String password) {
+        return login(email, password, null);
+    }
+
+    @Override
+    public void verifyCurrentPassword(String subject, String email, String password, String otp) {
+        var proof = login(email, password, otp);
+        try {
+            if (!subject.equals(com.nimbusds.jwt.JWTParser.parse(proof.accessToken()).getJWTClaimsSet().getSubject())) {
+                throw new AuthException("INVALID_CREDENTIALS", "Identity mismatch", 401);
+            }
+        } catch (java.text.ParseException exception) {
+            throw new AuthException("KEYCLOAK_UNAVAILABLE", "Invalid identity proof", 503);
+        } finally {
+            // The password grant creates a temporary session used only for this verification.
+            if (proof.refreshToken() != null && !proof.refreshToken().isBlank()) {
+                MultiValueMap<String, String> logoutData = new LinkedMultiValueMap<>();
+                logoutData.add("client_id", properties.clientId());
+                logoutData.add("client_secret", properties.clientSecret());
+                logoutData.add("refresh_token", proof.refreshToken());
+                try {
+                    restClient.post().uri(properties.authServerUrl() + "/realms/" + properties.realm() + "/protocol/openid-connect/logout")
+                            .contentType(MediaType.APPLICATION_FORM_URLENCODED).body(logoutData).retrieve().toBodilessEntity();
+                } catch (RuntimeException failure) {
+                    throw new AuthException("KEYCLOAK_UNAVAILABLE", "Could not close verification session", 503);
+                }
+            }
+        }
+    }
+
+    private AuthResponses.Login login(String email, String password, String otp) {
         String tokenUrl = properties.authServerUrl() + "/realms/" + properties.realm() + "/protocol/openid-connect/token";
 
         MultiValueMap<String, String> formData = new LinkedMultiValueMap<>();
@@ -277,6 +405,7 @@ public class KeycloakAuthAdapter implements KeycloakAuthPort {
         formData.add("client_secret", properties.clientSecret());
         formData.add("username", email);
         formData.add("password", password);
+        if (otp != null) formData.add("otp", otp);
 
         try {
             TokenResponse tokenResponse = restClient.post()

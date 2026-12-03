@@ -29,6 +29,12 @@ public class VenueController {
         return ResponseEntity.ok(venueService.getAllVenues());
     }
 
+    /** Lấy địa điểm và số sự kiện hiện tại cho quản trị viên nền tảng. */
+    @GetMapping("/admin")
+    public ResponseEntity<List<VenueResponse>> getAdminVenues() {
+        return ResponseEntity.ok(venueService.getAdminVenues());
+    }
+
     /**
      * Lấy chi tiết một địa điểm.
      * @param id mã địa điểm

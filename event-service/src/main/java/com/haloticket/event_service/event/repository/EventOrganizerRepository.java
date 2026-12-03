@@ -16,6 +16,10 @@ import java.util.Optional;
 /** Truy vấn hồ sơ nhà tổ chức sự kiện {@code EventOrganizer}. */
 @Repository
 public interface EventOrganizerRepository extends JpaRepository<EventOrganizer, String> {
+    @Query("select o from EventOrganizer o where (o.profileKind is null or o.profileKind <> 'ARTIST') "
+            + "and (o.status is null or o.status <> 'REVOKED') order by o.createdAt desc, o.id")
+    List<EventOrganizer> findForAdministration();
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select o from EventOrganizer o where o.id = :id")
     Optional<EventOrganizer> findByIdForUpdate(@Param("id") String id);

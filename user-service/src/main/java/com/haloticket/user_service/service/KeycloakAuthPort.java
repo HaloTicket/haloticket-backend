@@ -1,5 +1,7 @@
 package com.haloticket.user_service.service;
 
+import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 
 /** Cổng giao tiếp với Keycloak cho các luồng đăng ký, đặt lại mật khẩu, đăng nhập và làm mới token. */
@@ -10,6 +12,14 @@ public interface KeycloakAuthPort {
     void register(String email, String password);
     /** Tạo tài khoản với mật khẩu ngẫu nhiên không ai biết, email chưa xác minh; chủ tài khoản đặt mật khẩu qua luồng quên mật khẩu. */
     void registerDormant(String email);
+    void setAdminRole(String keycloakUserId, boolean granted);
+    void revokeSessions(String keycloakUserId);
+    AccountSecurity accountSecurity(String subject, String current);
+    void revokeOtherSessions(String subject, String current, String requested);
+
+    record SessionDetails(String id, String address, Instant startedAt, Instant lastAccess, boolean current, List<String> clients) {}
+    record AccountSecurity(boolean otpConfigured, boolean currentSessionKnown, List<SessionDetails> sessions, Instant otpActivatedAt) {}
+    void verifyCurrentPassword(String subject, String email, String password, String otp);
     /** Đổi định danh (email hoặc số điện thoại) thành email của tài khoản; rỗng nếu không tìm thấy. */
     Optional<String> resolvePasswordResetEmail(String identifier);
     /** Cấp reset token ngắn hạn sau khi OTP của thử thách đã được xác minh. */

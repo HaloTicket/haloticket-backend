@@ -329,9 +329,11 @@ public class OrganizerService {
     }
 
     private EventOrganizer lockOrganization(String organizerId) {
-        return organizerRepository.findByIdForUpdate(organizerId)
+        EventOrganizer organizer = organizerRepository.findByIdForUpdate(organizerId)
                 .filter(org -> org.getStatus() != EventOrganizerStatus.REVOKED)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "ORGANIZER_NOT_FOUND"));
+        OrganizerOperationalStatus.requireOperational(organizer);
+        return organizer;
     }
 
     private OrganizerMember requireInvitation(String organizerId, String inviteId) {

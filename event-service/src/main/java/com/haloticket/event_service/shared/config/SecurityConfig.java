@@ -94,8 +94,11 @@ public class SecurityConfig {
                         .requestMatchers("/actuator/**", "/health").permitAll()
                         .requestMatchers("/api/events/organizer-profile").authenticated()
                         .requestMatchers("/api/events/my-events").authenticated()
-                        .requestMatchers("/api/events/admin/reports/**").hasRole("ADMIN")
-                        .requestMatchers("/api/events/approvals", "/api/events/*/approve", "/api/events/*/reject", "/api/events/*/revert-approval").hasRole("ADMIN")
+                        .requestMatchers("/api/events/admin/reports/**", "/api/events/venues/admin").hasRole("ADMIN")
+                        .requestMatchers("/api/events/admin/payout-metadata", "/api/events/admin/organizers", "/api/events/admin/organizers/**").hasRole("ADMIN")
+                        .requestMatchers("/api/events/approvals", "/api/events/*/approve", "/api/events/*/reject", "/api/events/*/revert-approval", "/api/events/*/sales/resume").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.PUT, "/api/events/transfer-platform-policy").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.POST, "/api/events/transfer-platform-policy/impact").hasRole("ADMIN")
                         // cấu hình trang chủ, danh mục và địa điểm: đọc công khai, mọi thao tác ghi dành cho quản trị viên nền tảng
                         // (EventScopeWebConfig kiểm tra lại lần nữa bên trong service)
                         .requestMatchers(HttpMethod.POST, ADMIN_WRITE_PATHS).hasRole("ADMIN")

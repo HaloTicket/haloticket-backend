@@ -7,12 +7,14 @@ import com.haloticket.event_service.event.repository.EventRepository;
 import com.haloticket.event_service.member.repository.StaffAssignmentRepository;
 import com.haloticket.event_service.event.entity.Event;
 import com.haloticket.event_service.organizer.authz.OrganizerAccessService;
+import com.haloticket.event_service.organizer.service.OrganizerOperationalStatus;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.util.EnumSet;
 import java.util.Optional;
 import java.util.Set;
 
@@ -51,6 +53,20 @@ public class EventPermissions {
     public EventAccess forUser(String userId, String eventId, boolean platformAdmin) {
         Event event = events.findById(eventId).filter(candidate -> candidate.getDraftDeletedAt() == null)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "EVENT_NOT_FOUND"));
+        EventAccess access = resolve(userId, eventId, event, platformAdmin);
+        if (access.permissions().isEmpty()) return access;
+        var organizer = OrganizerOperationalStatus.primaryOrganizer(event);
+        boolean suspended = organizer == null && organizers != null
+                ? organizers.isSuspended(OrganizerAccessService.resolvePrimaryOrganizerId(event))
+                : OrganizerOperationalStatus.suspended(organizer);
+        if (!suspended) return access;
+        var allowed = EnumSet.copyOf(access.permissions());
+        allowed.removeAll(Set.of(Permission.EVENT_EDIT, Permission.POLICY_WRITE, Permission.VOUCHER_MANAGE,
+                Permission.MEMBERS_MANAGE, Permission.OWNER_TRANSFER, Permission.BLOG_MANAGE));
+        return new EventAccess(eventId, userId, access.platformAdmin(), access.role(), access.assignmentId(), access.inactive(), allowed);
+    }
+
+    private EventAccess resolve(String userId, String eventId, Event event, boolean platformAdmin) {
         if (platformAdmin) {
             return new EventAccess(eventId, userId, true, StaffRole.OWNER, null, false, RolePermissions.all());
         }

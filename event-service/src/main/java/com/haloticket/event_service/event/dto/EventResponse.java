@@ -31,6 +31,8 @@ public class EventResponse {
     private Double minPrice;
     private EventStatus eventStatus;
     private String eventApprovalStatus;
+    private boolean organizerSuspended;
+    private boolean organizerSalesPaused;
     private String rejectionReason;
     private String rejectionNotes;
     private String submittedAt;

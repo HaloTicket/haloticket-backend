@@ -6,6 +6,7 @@ import com.haloticket.event_service.organizer.model.OrganizerVerificationStatus;
 import jakarta.persistence.*;
 import lombok.*;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -61,6 +62,9 @@ public class EventOrganizer {
 
     @Enumerated(EnumType.STRING)
     private EventOrganizerStatus status;
+
+    @Column(name = "last_suspended_at")
+    private Instant lastSuspendedAt;
 
     @ManyToMany(mappedBy = "organizers")
     private List<Event> events;
