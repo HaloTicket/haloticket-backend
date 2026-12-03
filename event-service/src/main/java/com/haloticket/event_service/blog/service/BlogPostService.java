@@ -11,6 +11,7 @@ import com.haloticket.event_service.blog.model.BlogModel.Action;
 import com.haloticket.event_service.blog.model.BlogModel.AuthorType;
 import com.haloticket.event_service.blog.model.BlogModel.PostStatus;
 import com.haloticket.event_service.blog.model.BlogModel.RevisionStatus;
+import com.haloticket.event_service.blog.model.BlogModel.RiskLevel;
 import com.haloticket.event_service.blog.repository.*;
 import com.haloticket.event_service.blog.service.BlogAssembler.Loaded;
 import com.haloticket.event_service.blog.service.BlogContentValidator.Analysis;
@@ -58,6 +59,7 @@ public class BlogPostService {
     private final BlogAssembler assembler;
     private final ApplicationEventPublisher publisher;
     private final EventRepository eventRepository;
+    private final BlogRiskService risk;
 
     @PersistenceContext
     private EntityManager entityManager;
@@ -160,6 +162,7 @@ public class BlogPostService {
         latest.setRejectionReason(null);
         revisions.save(latest);
         log(post, latest.getId(), Action.SUBMIT, RevisionStatus.DRAFT.name(), RevisionStatus.PENDING_REVIEW.name(), actor, null);
+        risk.queueOnSubmit(post, loaded, actor);
         emit(BlogDomainEvent.Type.SUBMITTED, post, latest.getId(), actor, null);
         entityManager.flush();
         return assembler.manage(post, true);
@@ -229,7 +232,7 @@ public class BlogPostService {
             if (latest.getFeaturedRequested() != null) {
                 applyFeatured(post, latest.getFeaturedRequested(), post.isFeatured() ? null : 0);
             }
-            publishNow(post, latest, actor, Action.PUBLISH, null);
+            publishNow(post, latest, actor, Action.PUBLISH, null, null, null);
             emit(BlogDomainEvent.Type.PUBLISHED, post, latest.getId(), actor, null);
         } else if (latest.getStatus() == RevisionStatus.APPROVED && post.getStatus() == PostStatus.UNPUBLISHED
                 && latest.getId().equals(post.getPublishedRevisionId())) {
@@ -266,15 +269,25 @@ public class BlogPostService {
         if (post.getAuthorType() != AuthorType.ORGANIZER) throw conflict("BLOG_INVALID_STATE", "official posts are not moderated");
         String reason = request.reason() == null ? null : request.reason().trim();
         if (approve) {
+            RiskSummary assessment = risk.summaries(List.of(revisionId)).get(revisionId);
+            String overrideReason = null;
+            if (assessment != null && assessment.riskLevel() == RiskLevel.HIGH) {
+                overrideReason = request.overrideReason() instanceof String supplied ? supplied.strip() : null;
+                if (!Boolean.TRUE.equals(request.confirmHighRisk()) || overrideReason == null || overrideReason.isBlank()) {
+                    throw conflict("BLOG_HIGH_RISK_CONFIRMATION_REQUIRED", "a high-risk approval requires explicit confirmation and an override reason");
+                }
+                if (overrideReason.length() > MAX_REASON) throw new BlogException(HttpStatus.BAD_REQUEST, "BLOG_REASON_TOO_LONG");
+            }
             Loaded loaded = assembler.loadOne(revisionId);
             Analysis analysis = requireComplete(revision, loaded);
             media.requireUsable(allMedia(revision, analysis), null);
             if (Boolean.TRUE.equals(request.featured()) && Boolean.TRUE.equals(revision.getFeaturedRequested())) {
                 applyFeatured(post, true, post.isFeatured() ? null : 0);
             }
-            publishNow(post, revision, actor, Action.APPROVE, reason);
+            publishNow(post, revision, actor, Action.APPROVE, reason, assessment, overrideReason);
             emit(BlogDomainEvent.Type.APPROVED, post, revisionId, actor, reason);
         } else {
+            boolean changesRequested = Boolean.TRUE.equals(request.requestChanges());
             if (reason == null || reason.length() < 3) throw new BlogException(HttpStatus.BAD_REQUEST, "BLOG_REASON_REQUIRED", "a reason is required to reject");
             if (reason.length() > MAX_REASON) throw new BlogException(HttpStatus.BAD_REQUEST, "BLOG_REASON_TOO_LONG");
             revision.setStatus(RevisionStatus.REJECTED);
@@ -282,8 +295,10 @@ public class BlogPostService {
             revision.setReviewedBy(actor.userId());
             revision.setReviewedAt(LocalDateTime.now());
             revisions.save(revision);
-            log(post, revisionId, Action.REJECT, RevisionStatus.PENDING_REVIEW.name(), RevisionStatus.REJECTED.name(), actor, reason);
-            emit(BlogDomainEvent.Type.REJECTED, post, revisionId, actor, reason);
+            log(post, revisionId, changesRequested ? Action.REQUEST_CHANGES : Action.REJECT,
+                    RevisionStatus.PENDING_REVIEW.name(), RevisionStatus.REJECTED.name(), actor, reason);
+            emit(changesRequested ? BlogDomainEvent.Type.CHANGES_REQUESTED : BlogDomainEvent.Type.REJECTED,
+                    post, revisionId, actor, reason);
         }
         entityManager.flush();
         return assembler.manage(post, true);
@@ -363,7 +378,8 @@ public class BlogPostService {
     // ----- internals --------------------------------------------------------------------------------------------------------
 
     /** Moves the published pointer to {@code revision}. The only place that does so. */
-    private void publishNow(BlogPost post, BlogRevision revision, BlogActor actor, Action action, String note) {
+    private void publishNow(BlogPost post, BlogRevision revision, BlogActor actor, Action action, String note,
+                            RiskSummary assessment, String overrideReason) {
         String previousPublished = post.getPublishedRevisionId();
         if (previousPublished != null && !previousPublished.equals(revision.getId())) {
             revisions.findById(previousPublished).ifPresent(old -> {
@@ -383,7 +399,14 @@ public class BlogPostService {
         post.setStatus(PostStatus.PUBLISHED);
         if (post.getPublishedAt() == null) post.setPublishedAt(LocalDateTime.now());
         posts.save(post);
-        log(post, revision.getId(), action, before.name(), RevisionStatus.APPROVED.name(), actor, note);
+        ModerationLog entry = logEntry(post, revision.getId(), action, before.name(), RevisionStatus.APPROVED.name(), actor, note);
+        if (overrideReason != null) {
+            entry.setOverrideReason(overrideReason);
+            entry.setRiskLevel(assessment.riskLevel().name());
+            entry.setRiskScore(assessment.riskScore());
+            entry.setRulesetVersion(assessment.rulesetVersion());
+        }
+        logs.save(entry);
     }
 
     private BlogPost lock(String id) {
@@ -588,6 +611,10 @@ public class BlogPostService {
     }
 
     private void log(BlogPost post, String revisionId, Action action, String previous, String next, BlogActor actor, String reason) {
+        logs.save(logEntry(post, revisionId, action, previous, next, actor, reason));
+    }
+
+    private ModerationLog logEntry(BlogPost post, String revisionId, Action action, String previous, String next, BlogActor actor, String reason) {
         ModerationLog entry = new ModerationLog();
         entry.setPostId(post.getId());
         entry.setRevisionId(revisionId);
@@ -596,7 +623,7 @@ public class BlogPostService {
         entry.setNewStatus(next);
         entry.setPerformedBy(actor.userId());
         entry.setReason(reason);
-        logs.save(entry);
+        return entry;
     }
 
     private void emit(BlogDomainEvent.Type type, BlogPost post, String revisionId, BlogActor actor, String reason) {

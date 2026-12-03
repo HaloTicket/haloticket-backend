@@ -120,7 +120,7 @@ public class BlogAssembler {
                     p.getOrganizerId(), p.getPublishedRevisionId(), latest == null ? null : revision(latest, withContent),
                     published == null || published == latest ? null : revision(published, withContent), p.getViewCount(),
                     p.isFeatured(), p.getFeaturedOrder(), toUtc(p.getPublishedAt()), toUtc(p.getCreatedAt()),
-                    toUtc(p.getUpdatedAt()), pending, postUrls.isEmpty() ? null : postUrls, author(p, orgs), p.getOrganizerProfileId());
+                    toUtc(p.getUpdatedAt()), pending, postUrls.isEmpty() ? null : postUrls, author(p, orgs), p.getOrganizerProfileId(), null);
         }).toList();
     }
 
@@ -143,9 +143,11 @@ public class BlogAssembler {
         }
     }
 
-    public AuditEntry audit(ModerationLog l) {
+    public AuditEntry audit(ModerationLog l, boolean admin) {
         return new AuditEntry(l.getId(), l.getPostId(), l.getRevisionId(), l.getAction().name(), l.getPreviousStatus(),
-                l.getNewStatus(), l.getPerformedBy(), l.getReason(), toUtc(l.getCreatedAt()));
+                l.getNewStatus(), l.getPerformedBy(), l.getReason(), toUtc(l.getCreatedAt()), admin ? l.getRiskLevel() : null,
+                admin ? l.getRiskScore() : null, admin ? l.getRulesetVersion() : null, admin ? l.getRiskAttempt() : null,
+                admin ? l.getErrorCode() : null, admin ? l.getOverrideReason() : null);
     }
 
     /** Dựng danh sách thẻ bài viết công khai chỉ từ phiên bản đang xuất bản của mỗi bài. */

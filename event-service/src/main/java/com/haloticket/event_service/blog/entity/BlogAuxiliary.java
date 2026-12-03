@@ -43,6 +43,18 @@ public final class BlogAuxiliary {
         private String performedBy;
         @Column(columnDefinition = "TEXT")
         private String reason;
+        @Column(name = "risk_level", length = 16)
+        private String riskLevel;
+        @Column(name = "risk_score")
+        private Integer riskScore;
+        @Column(name = "ruleset_version", length = 100)
+        private String rulesetVersion;
+        @Column(name = "risk_attempt")
+        private Integer riskAttempt;
+        @Column(name = "error_code", length = 64)
+        private String errorCode;
+        @Column(name = "override_reason", columnDefinition = "TEXT")
+        private String overrideReason;
         @Column(name = "created_at", updatable = false)
         private LocalDateTime createdAt;
 
