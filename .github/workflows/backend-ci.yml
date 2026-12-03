@@ -109,7 +109,7 @@ jobs:
       - name: Run unit tests
         if: ${{ needs.detect-changes.outputs.shared-files == 'true' || needs.detect-changes.outputs[matrix.service] == 'true' }}
         working-directory: ${{ matrix.service }}
-        run: mvn -B -ntp test -Dmaven.wagon.http.retryHandler.count=5 -Dmaven.wagon.httpconnectionManager.ttlSeconds=25
+        run: mvn -B -ntp test -Dmaven.artifact.threads=2 -Daether.transport.http.retryHandler.count=10 -Daether.transport.http.retryHandler.interval=5000 -Daether.transport.http.retryHandler.intervalMax=60000 -Daether.transport.http.retryHandler.serviceUnavailable=429,500,502,503,504
 
   test-ai-assistant:
     name: Test ai-assistant-service
@@ -155,8 +155,8 @@ jobs:
           tags: |
             ${{ secrets.DOCKERHUB_USERNAME }}/haloticket-api-gateway:latest
             ${{ secrets.DOCKERHUB_USERNAME }}/haloticket-api-gateway:${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=build-api-gateway
+          cache-to: type=gha,mode=max,scope=build-api-gateway
 
   # 2.2. Event Service: build and push the image
   build-event-service:
@@ -182,8 +182,8 @@ jobs:
           tags: |
             ${{ secrets.DOCKERHUB_USERNAME }}/haloticket-event-service:latest
             ${{ secrets.DOCKERHUB_USERNAME }}/haloticket-event-service:${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=build-event-service
+          cache-to: type=gha,mode=max,scope=build-event-service
 
   # 2.3. Ticket Service: build and push the image
   build-ticket-service:
@@ -209,8 +209,8 @@ jobs:
           tags: |
             ${{ secrets.DOCKERHUB_USERNAME }}/haloticket-ticket-service:latest
             ${{ secrets.DOCKERHUB_USERNAME }}/haloticket-ticket-service:${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=build-ticket-service
+          cache-to: type=gha,mode=max,scope=build-ticket-service
 
   # 2.4. Booking Service: build and push the image
   build-booking-service:
@@ -236,8 +236,8 @@ jobs:
           tags: |
             ${{ secrets.DOCKERHUB_USERNAME }}/haloticket-booking-service:latest
             ${{ secrets.DOCKERHUB_USERNAME }}/haloticket-booking-service:${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=build-booking-service
+          cache-to: type=gha,mode=max,scope=build-booking-service
 
   # 2.5. Payment Service: build and push the image
   build-payment-service:
@@ -263,8 +263,8 @@ jobs:
           tags: |
             ${{ secrets.DOCKERHUB_USERNAME }}/haloticket-payment-service:latest
             ${{ secrets.DOCKERHUB_USERNAME }}/haloticket-payment-service:${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=build-payment-service
+          cache-to: type=gha,mode=max,scope=build-payment-service
 
   # 2.6. User Service: build and push the image
   build-user-service:
@@ -290,8 +290,8 @@ jobs:
           tags: |
             ${{ secrets.DOCKERHUB_USERNAME }}/haloticket-user-service:latest
             ${{ secrets.DOCKERHUB_USERNAME }}/haloticket-user-service:${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=build-user-service
+          cache-to: type=gha,mode=max,scope=build-user-service
 
   # 2.7. Media Service: build and push the image
   build-media-service:
@@ -317,8 +317,8 @@ jobs:
           tags: |
             ${{ secrets.DOCKERHUB_USERNAME }}/haloticket-media-service:latest
             ${{ secrets.DOCKERHUB_USERNAME }}/haloticket-media-service:${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=build-media-service
+          cache-to: type=gha,mode=max,scope=build-media-service
 
   # 2.8. Notification Service: build and push the image
   build-notification-service:
@@ -344,8 +344,8 @@ jobs:
           tags: |
             ${{ secrets.DOCKERHUB_USERNAME }}/haloticket-notification-service:latest
             ${{ secrets.DOCKERHUB_USERNAME }}/haloticket-notification-service:${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=build-notification-service
+          cache-to: type=gha,mode=max,scope=build-notification-service
 
   # 2.9. Discovery Server (Eureka): build and push the image
   build-discovery-server:
@@ -371,8 +371,8 @@ jobs:
           tags: |
             ${{ secrets.DOCKERHUB_USERNAME }}/haloticket-discovery-server:latest
             ${{ secrets.DOCKERHUB_USERNAME }}/haloticket-discovery-server:${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=build-discovery-server
+          cache-to: type=gha,mode=max,scope=build-discovery-server
 
   # 2.10. Marketplace Service: build and push the image 
   build-marketplace-service:
@@ -398,8 +398,8 @@ jobs:
           tags: |
             ${{ secrets.DOCKERHUB_USERNAME }}/haloticket-marketplace-service:latest
             ${{ secrets.DOCKERHUB_USERNAME }}/haloticket-marketplace-service:${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=build-marketplace-service
+          cache-to: type=gha,mode=max,scope=build-marketplace-service
 
   # 2.11. AI Assistant Service (Python): build and push the image
   build-ai-assistant-service:
@@ -424,8 +424,8 @@ jobs:
           tags: |
             ${{ secrets.DOCKERHUB_USERNAME }}/haloticket-ai-assistant-service:latest
             ${{ secrets.DOCKERHUB_USERNAME }}/haloticket-ai-assistant-service:${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=build-ai-assistant-service
+          cache-to: type=gha,mode=max,scope=build-ai-assistant-service
 
   # STEP 3: Deploy to the VPS, ONE job, one service after the other.
   deploy-vps:

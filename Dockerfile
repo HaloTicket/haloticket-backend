@@ -6,9 +6,21 @@ ARG SERVICE
 WORKDIR /build
 COPY ${SERVICE}/pom.xml ./pom.xml
 COPY ${SERVICE}/src ./src
-# Reuse downloaded artifacts and let Maven Resolver back off on Maven Central rate limits.
+# Reuse downloaded artifacts and back off on Maven Central 429/5xx rate limits.
 RUN --mount=type=cache,id=haloticket-maven,target=/root/.m2,sharing=locked \
-    mvn -B -ntp package -DskipTests -Daether.transport.http.retryHandler.count=5 && \
+    set -e; \
+    for attempt in 1 2 3; do \
+      if mvn -B -ntp package -DskipTests \
+          -Dmaven.artifact.threads=2 \
+          -Daether.transport.http.retryHandler.count=10 \
+          -Daether.transport.http.retryHandler.interval=5000 \
+          -Daether.transport.http.retryHandler.intervalMax=60000 \
+          -Daether.transport.http.retryHandler.serviceUnavailable=429,500,502,503,504; then \
+        break; \
+      fi; \
+      if [ "$attempt" -eq 3 ]; then exit 1; fi; \
+      sleep $((attempt * 15)); \
+    done; \
     cp target/*.jar application.jar && \
     java -Djarmode=tools -jar application.jar extract --layers --destination extracted
 
