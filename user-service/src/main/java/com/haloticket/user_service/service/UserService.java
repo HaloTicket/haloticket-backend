@@ -13,6 +13,7 @@ import com.haloticket.user_service.dto.response.AdminUserListItem;
 import com.haloticket.user_service.dto.response.AdminUserDetailResponse;
 import com.haloticket.user_service.enums.UserStatus;
 import com.haloticket.user_service.enums.Role;
+import java.time.LocalDate;
 import java.util.Set;
 
 /** Nghiệp vụ người dùng: tạo, tra cứu, đồng bộ từ JWT, cập nhật hồ sơ, đổi mật khẩu và các chức năng quản trị. */
@@ -30,14 +31,15 @@ public interface UserService {
     /** Mời người dùng theo email, tạo tài khoản nếu chưa có. */
     UserInviteResponse inviteUser(UserInviteRequest request);
     /** Đổi mật khẩu của người dùng hiện tại sau khi xác nhận mật khẩu cũ. */
-    void changePassword(Jwt jwt, String currentPassword, String newPassword);
+    void changePassword(Jwt jwt, String currentPassword, String newPassword, String otp);
     
     /** Cấp thêm một vai trò cho người dùng. */
     void addRoleToUser(String id, Role role);
     
     // chức năng quản trị
-    /** Liệt kê người dùng cho trang quản trị, lọc theo từ khóa, trạng thái, trạng thái eKYC và vai trò, có phân trang. */
-    Page<AdminUserListItem> getAdminUsers(String query, String status, String ekycStatus, String role, Pageable pageable);
+    /** Liệt kê người dùng cho trang quản trị, lọc theo từ khóa, trạng thái, trạng thái eKYC, vai trò và ngày tham gia, có phân trang. */
+    Page<AdminUserListItem> getAdminUsers(String query, String status, String ekycStatus, String role,
+                                          LocalDate fromDate, LocalDate toDate, Pageable pageable);
     /** Lấy chi tiết người dùng cho quản trị viên, gồm cả thông tin eKYC. */
     AdminUserDetailResponse getAdminUserDetail(String id);
 }

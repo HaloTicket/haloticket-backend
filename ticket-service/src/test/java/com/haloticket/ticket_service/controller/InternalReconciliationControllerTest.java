@@ -110,6 +110,25 @@ class InternalReconciliationControllerTest {
     }
 
     @Test
+    void confirmedStockFixRejectsAStalePreviewAndAppliesAMatchingPreviewOnce() throws Exception {
+        TicketType drifted = type("preview", 100, 100, 0);
+        ticket(drifted, "b1", "PRIMARY", TicketStatus.VALID);
+        var request = post("/api/internal/tickets/stock-reconciliation/" + drifted.getId() + "/fix-confirmed")
+                .header(H, TOKEN).param("initial", "100").param("remaining", "100").param("held", "0");
+
+        real().perform(request.param("issued", "0")).andExpect(status().isConflict());
+        assertThat(types.findById(drifted.getId()).orElseThrow().getTotalQuantity()).isEqualTo(100);
+
+        var confirmed = post("/api/internal/tickets/stock-reconciliation/" + drifted.getId() + "/fix-confirmed")
+                .header(H, TOKEN).param("initial", "100").param("remaining", "100").param("held", "0").param("issued", "1");
+        real().perform(confirmed).andExpect(status().isOk()).andExpect(jsonPath("$.remaining").value(99));
+        real().perform(confirmed).andExpect(status().isConflict());
+        real().perform(get("/api/internal/tickets/stock-reconciliation/" + drifted.getId()).header(H, TOKEN))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.remaining").value(99))
+                .andExpect(jsonPath("$.diffStockVsIssued").value(0)).andExpect(jsonPath("$.diffHeldVsReservations").value(0));
+    }
+
+    @Test
     void fixStockOfARowWithoutAnInitialNumberDerivesItFromRemainingPlusIssued() throws Exception {
         TicketType legacy = type("old", null, 98, 0);
         ticket(legacy, "b1", "PRIMARY", TicketStatus.VALID);
@@ -212,19 +231,20 @@ class InternalReconciliationControllerTest {
     }
 
     @Test
-    void issuedCountsCountOnlyPrimaryNonRevokedTicketsAndListEveryRequestedBooking() throws Exception {
+    void issuedCountsKeepTransferredTicketsOnTheOriginalBookingAndExcludeRevokedTickets() throws Exception {
         TicketType ga = type("GA", 100, 100, 0);
         ticket(ga, "b1", "PRIMARY", TicketStatus.VALID);
         ticket(ga, "b1", null, TicketStatus.USED);
         ticket(ga, "b1", "PRIMARY", TicketStatus.REVOKED);
         ticket(ga, "b1", "RESALE", TicketStatus.VALID);
+        ticket(ga, "b1", "GIFT", TicketStatus.VALID);
         ticket(ga, "b2", "PRIMARY", TicketStatus.VALID);
         ticket(ga, "other", "PRIMARY", TicketStatus.VALID);
 
         mvc(tickets, types, TOKEN).perform(post("/api/internal/tickets/issued-counts").header(H, TOKEN)
                         .contentType(MediaType.APPLICATION_JSON).content("{\"bookingIds\":[\"b1\",\"b2\",\"b3\",\"b1\"]}"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.counts.b1").value(2))
+                .andExpect(jsonPath("$.counts.b1").value(4))
                 .andExpect(jsonPath("$.counts.b2").value(1))
                 .andExpect(jsonPath("$.counts.b3").value(0))
                 .andExpect(jsonPath("$.counts.other").doesNotExist());

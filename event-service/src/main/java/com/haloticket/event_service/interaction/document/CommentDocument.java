@@ -16,7 +16,7 @@ import java.time.Instant;
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class CommentDocument {
+public class CommentDocument implements RiskSubject {
 
     @Id
     private String id;
@@ -34,6 +34,7 @@ public class CommentDocument {
     private String replyToUserId;
 
     private String content;
+    private InteractionRisk risk;
     private CommentStatus status;
     private long replyCount;
     private long pendingReportCount;

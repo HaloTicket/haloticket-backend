@@ -3,6 +3,7 @@ package com.haloticket.user_service;
 import com.haloticket.user_service.dto.request.UserProfileUpdateRequest;
 import com.haloticket.user_service.entity.User;
 import com.haloticket.user_service.enums.Gender;
+import com.haloticket.user_service.enums.Role;
 import com.haloticket.user_service.enums.UserStatus;
 import com.haloticket.user_service.repository.UserRepository;
 import com.haloticket.user_service.service.OtpHasher;
@@ -11,10 +12,14 @@ import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Set;
 import java.util.UUID;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.Instant;
 import com.haloticket.user_service.controller.NotificationRecipientController;
 import org.springframework.web.server.ResponseStatusException;
@@ -111,6 +116,35 @@ class UserServiceApplicationTests {
 				.isInstanceOf(ResponseStatusException.class).hasMessageContaining("404");
 		assertThatThrownBy(() -> controller.activeIds(null, cutoff, "", 1))
 				.isInstanceOf(ResponseStatusException.class).hasMessageContaining("403");
+	}
+
+	@Test
+	@Transactional
+	void adminListCombinesJoinDateBoundariesWithOtherFiltersBeforePaging() {
+		LocalDate day = LocalDate.of(2026, 11, 30);
+		User first = datedAccount("first", day.atStartOfDay(), UserStatus.ACTIVE, Role.STAFF);
+		User last = datedAccount("last", day.atTime(23, 59, 59), UserStatus.ACTIVE, Role.STAFF);
+		datedAccount("before", day.atStartOfDay().minusSeconds(1), UserStatus.ACTIVE, Role.STAFF);
+		datedAccount("after", day.plusDays(1).atStartOfDay(), UserStatus.ACTIVE, Role.STAFF);
+		datedAccount("locked", day.atTime(12, 0), UserStatus.INACTIVE, Role.STAFF);
+		datedAccount("customer", day.atTime(12, 0), UserStatus.ACTIVE, Role.CUSTOMER);
+		entityManager.clear();
+
+		var results = userService.getAdminUsers("@join-filter.test", "ACTIVE", "ALL", "STAFF",
+				day, day, PageRequest.of(0, 1, org.springframework.data.domain.Sort.by("createdAt")));
+		assertThat(results.getTotalElements()).isEqualTo(2);
+		assertThat(results.getContent()).extracting(item -> item.getId()).containsExactly(first.getId());
+		assertThat(userService.getAdminUsers("@join-filter.test", "ACTIVE", "ALL", "STAFF",
+				day, day, results.nextPageable()).getContent())
+				.extracting(item -> item.getId()).containsExactly(last.getId());
+	}
+
+	private User datedAccount(String name, LocalDateTime createdAt, UserStatus status, Role role) {
+		User user = userRepository.saveAndFlush(User.builder().keycloakId("join-filter-" + name)
+				.email(name + "@join-filter.test").status(status).roles(Set.of(role)).build());
+		entityManager.createNativeQuery("update users set created_at = :createdAt where id = :id")
+				.setParameter("createdAt", createdAt).setParameter("id", user.getId()).executeUpdate();
+		return user;
 	}
 
 	private User account(String name, UserStatus status) {

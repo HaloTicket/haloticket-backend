@@ -26,6 +26,8 @@ public interface OrganizerMemberRepository extends JpaRepository<OrganizerMember
     /** Kiểm tra bất kỳ lịch sử thành viên nào (kể cả đã thu hồi) để chống xung đột lợi ích khi đánh giá. */
     boolean existsByOrganizerIdAndUserId(String organizerId, String userId);
 
+    long countByOrganizerIdAndMembershipStatus(String organizerId, OrganizerMembershipStatus status);
+
     long countByOrganizerIdAndRoleAndMembershipStatus(
             String organizerId, OrganizerMemberRole role, OrganizerMembershipStatus status);
 }

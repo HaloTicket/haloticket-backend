@@ -82,7 +82,7 @@ public interface NotificationService {
      */
     NotificationResponse markAsRead(String id, Collection<String> aliases);
 
-    /** Mark one owned notification as unread. */
+    /** Đánh dấu một thông báo thuộc quyền sở hữu là chưa đọc. */
     NotificationResponse markAsUnread(String id, Collection<String> aliases);
 
     /**
@@ -155,7 +155,7 @@ public interface NotificationService {
         return publishDirectNotification(userId, type, title, message, null);
     }
 
-    /** Title and message computed for an aggregated notification group count and actor sample. */
+    /** Tiêu đề và nội dung tính toán theo số lượng và danh sách tác nhân đại diện của nhóm thông báo gộp. */
     record GroupedContent(String title, String message) {}
 
     default NotificationPageResponse getUserNotificationsPage(

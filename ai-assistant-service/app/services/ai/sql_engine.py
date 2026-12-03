@@ -136,7 +136,7 @@ class SQLEngine:
         return data
 
     # câu hỏi của người dùng
-    def analyze_data(self, question: str, scope: AnalysisScope = None):
+    def analyze_data(self, question: str, scope: AnalysisScope = None, *, workspace_lang: str | None = None):
         """Dịch câu hỏi của người dùng thành một câu SELECT an toàn, chạy chỉ-đọc và trả về kết quả kèm insight.
         scope: các sự kiện người gọi được xem (None hoặc phạm vi admin = tất cả). Lỗi được trả thành dict có khóa error và reply, không ném ra ngoài (trừ HTTP 503 khi thiếu tài khoản)."""
         self.require_account()  # ném 503 AI_DB_NOT_CONFIGURED trước mọi việc khác
@@ -185,7 +185,7 @@ class SQLEngine:
 
             try:
                 guarded = validate_sql(raw_sql, self.allowed_relations, schema=self.schema or None,
-                                       max_rows=settings.ai_sql_max_rows, scope=scope.spec())
+                                       max_rows=settings.ai_sql_max_rows, scope=scope.spec(), pretty=workspace_lang is not None)
             except SqlGuardError as refusal:
                 return {
                     "question": question,
@@ -194,7 +194,16 @@ class SQLEngine:
                     "reply": f"Cảnh báo an toàn: {refusal.message}"
                 }
 
+            started = time.monotonic()
             data = self.run_readonly(guarded, scope.session_value)
+            elapsed_ms = round((time.monotonic() - started) * 1000)
+            if workspace_lang is not None:
+                from app.services.admin_intel.analytics_insights import summarize
+                insights = summarize(self.llm, question, data, workspace_lang)
+                return {"question": question, "generated_sql": guarded.sql, "data": data, "columns": list(data[0]) if data else [],
+                        "reply": insights["summary"] if insights else "", "insights": insights,
+                        "execution": {"duration_ms": elapsed_ms, "row_count": len(data), "row_limit": guarded.limit,
+                                      "validated": True, "read_only": True}}
 
             analysis_prompt = PromptTemplate.from_template(
                 "Bạn là một chuyên gia phân tích dữ liệu (Data Analyst) của hệ thống HaloTicket.\n"

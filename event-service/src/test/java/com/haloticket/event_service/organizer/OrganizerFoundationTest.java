@@ -27,6 +27,7 @@ import com.haloticket.event_service.organizer.entity.OrganizerMember;
 import com.haloticket.event_service.organizer.model.OrganizerMemberRole;
 import com.haloticket.event_service.organizer.model.OrganizerMembershipStatus;
 import com.haloticket.event_service.organizer.repository.OrganizerMemberRepository;
+import com.haloticket.event_service.organizer.repository.OrganizerModerationRepository;
 import com.haloticket.event_service.shared.authz.CallerIds;
 import com.haloticket.event_service.shared.authz.Permission;
 import com.haloticket.event_service.shared.client.InternalUserResponse;
@@ -100,6 +101,7 @@ class OrganizerFoundationTest {
     @Autowired CallerIds callerIds;
     @Autowired EventOrganizerRepository organizers;
     @Autowired OrganizerMemberRepository organizerMembers;
+    @Autowired OrganizerModerationRepository organizerModeration;
     @Autowired EventRepository events;
     @Autowired StaffAssignmentRepository assignments;
     @Autowired OrganizerAccessService organizerAccessService;
@@ -123,6 +125,7 @@ class OrganizerFoundationTest {
         assignments.deleteAll();
         events.deleteAll();
         organizerMembers.deleteAll();
+        organizerModeration.deleteAll();
         organizers.deleteAll();
         callerIds.clear();
 
@@ -155,6 +158,67 @@ class OrganizerFoundationTest {
     private JsonNode performJson(MockHttpServletRequestBuilder req, int expectedStatus) throws Exception {
         MvcResult result = mvc.perform(req).andExpect(status().is(expectedStatus)).andReturn();
         return json.readTree(result.getResponse().getContentAsString());
+    }
+
+    @Test
+    void platformAdminSuspendsOnlyOneOrganizerAndRestoresWithoutReopeningSales() throws Exception {
+        String owner = "same-owner";
+        String target = seedOrganizer(owner, "Target Team").get("id").asText();
+        String other = seedOrganizer(owner, "Other Team").get("id").asText();
+        var organizer = organizers.findById(target).orElseThrow();
+        var activeEvent = events.saveAndFlush(Event.builder().title("Active Event").createdBy("u-" + owner)
+                .primaryOrganizerId(target).organizers(List.of(organizer)).eventStatus(EventStatus.APPROVED)
+                .eventApprovalStatus(EventApprovalStatus.APPROVED).startTime(LocalDateTime.now().plusDays(1))
+                .endTime(LocalDateTime.now().plusDays(2)).saleStartTime(LocalDateTime.now().minusHours(2))
+                .saleEndTime(LocalDateTime.now().plusHours(4)).build());
+        var waiting = events.saveAndFlush(Event.builder().title("Waiting Event").createdBy("u-" + owner)
+                .primaryOrganizerId(target).organizers(List.of(organizer)).eventStatus(EventStatus.PENDING)
+                .eventApprovalStatus(EventApprovalStatus.PENDING).build());
+        String endpoint = "/api/events/admin/organizers/" + target;
+        mvc.perform(as(get("/api/events/admin/organizers"), owner)).andExpect(status().isForbidden());
+        mvc.perform(as(get("/api/events/admin/organizers"), "admin-operator"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(2));
+        mvc.perform(as(get(endpoint), "admin-operator")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.organizer.owner.email").value("u-" + owner + "@example.com"))
+                .andExpect(jsonPath("$.organizer.eventCount").value(2))
+                .andExpect(jsonPath("$.impact.onSale").value(1))
+                .andExpect(jsonPath("$.impact.pending").value(1));
+
+        mvc.perform(as(post(endpoint + "/suspend"), "admin-operator").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"reason\":\"review\",\"acknowledged\":false}")).andExpect(status().isBadRequest());
+        for (int attempt = 0; attempt < 2; attempt++) {
+            mvc.perform(as(post(endpoint + "/suspend"), "admin-operator").contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"reason\":\"review\",\"acknowledged\":true}")).andExpect(status().isOk());
+        }
+        assertThat(organizerModeration.findByOrganizerIdOrderByCreatedAtDescIdDesc(target)).hasSize(1);
+        assertThat(organizers.findById(other).orElseThrow().getStatus()).isEqualTo(EventOrganizerStatus.ACTIVE);
+        assertThat(organizerAccessService.forUser("u-" + owner, target, false).permissions())
+                .contains(OrganizerPermission.ORGANIZER_READ).doesNotContain(OrganizerPermission.ORGANIZER_EVENT_CREATE,
+                        OrganizerPermission.ORGANIZER_MEMBER_MANAGE, OrganizerPermission.BLOG_MANAGE);
+        assertThat(organizerAccessService.forUser("u-" + owner, other, false).permissions())
+                .contains(OrganizerPermission.ORGANIZER_EVENT_CREATE);
+        assertThat(permissions.forUser("u-" + owner, activeEvent.getId(), false).permissions())
+                .contains(Permission.CHECKIN_SCAN, Permission.FINANCE)
+                .doesNotContain(Permission.EVENT_EDIT, Permission.BLOG_MANAGE, Permission.MEMBERS_MANAGE);
+        mvc.perform(as(patch("/api/events/" + waiting.getId() + "/approve"), "admin-operator"))
+                .andExpect(status().isConflict());
+        mvc.perform(get("/api/events/" + activeEvent.getId())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.organizerSalesPaused").value(true));
+
+        mvc.perform(as(post(endpoint + "/restore"), "admin-operator").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"reason\":\"review finished\"}")).andExpect(status().isOk());
+        mvc.perform(get("/api/events/" + activeEvent.getId())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.organizerSuspended").value(false))
+                .andExpect(jsonPath("$.organizerSalesPaused").value(true));
+        mvc.perform(as(post("/api/events/" + activeEvent.getId() + "/sales/resume"), "outsider"))
+                .andExpect(status().isForbidden());
+        mvc.perform(as(post("/api/events/" + activeEvent.getId() + "/sales/resume"), "admin-operator"))
+                .andExpect(status().isOk());
+        mvc.perform(get("/api/events/" + activeEvent.getId())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.organizerSalesPaused").value(false));
+        mvc.perform(as(get(endpoint), "admin-operator")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.history[0].action").value("RESTORED"))
+                .andExpect(jsonPath("$.history[1].action").value("SUSPENDED"));
     }
 
     @Test

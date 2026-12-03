@@ -29,17 +29,29 @@ public class VenueServiceImpl implements VenueService {
     @Override
     @Transactional
     public List<VenueResponse> getAllVenues() {
+        return findOrInitializeVenues().stream().map(this::mapToResponse).toList();
+    }
+
+    @Override
+    @Transactional
+    public List<VenueResponse> getAdminVenues() {
+        List<Venue> venues = findOrInitializeVenues();
+        if (venues.isEmpty()) return List.of();
+
+        Map<Long, Long> counts = venueRepository.countCurrentEvents(venues.stream().map(Venue::getId).toList())
+                .stream().collect(Collectors.toMap(VenueRepository.EventCount::getVenueId, VenueRepository.EventCount::getEventCount));
+        return venues.stream().map(venue -> {
+            VenueResponse response = mapToResponse(venue);
+            response.setEventsHosted(Math.toIntExact(counts.getOrDefault(venue.getId(), 0L)));
+            return response;
+        }).toList();
+    }
+
+    private List<Venue> findOrInitializeVenues() {
         List<Venue> venues = venueRepository.findAll();
-
-        // nếu bảng trống thì tự đồng bộ và nạp địa điểm ban đầu từ các sự kiện có sẵn
-        if (venues.isEmpty()) {
-            syncVenuesFromEvents();
-            venues = venueRepository.findAll();
-        }
-
-        return venues.stream()
-                .map(this::mapToResponse)
-                .collect(Collectors.toList());
+        if (!venues.isEmpty()) return venues;
+        syncVenuesFromEvents();
+        return venueRepository.findAll();
     }
 
     /**

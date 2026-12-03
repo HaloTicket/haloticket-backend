@@ -5,6 +5,7 @@ import com.haloticket.event_service.member.model.StaffRole;
 import com.haloticket.event_service.shared.authz.EventAccessService;
 import com.haloticket.event_service.transfer.service.GiftPolicyService;
 import com.haloticket.event_service.transfer.service.ResalePolicyService;
+import com.haloticket.event_service.transfer.service.PlatformTransferPolicyService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -15,6 +16,7 @@ public class TransferSettingsController {
     private final ResalePolicyService resaleService;
     private final GiftPolicyService giftService;
     private final EventAccessService access;
+    private final PlatformTransferPolicyService platform;
 
     /**
      * Lấy cài đặt chuyển nhượng. Chính sách chưa tồn tại được trả {@code null}; chỉ vai trò {@code OWNER} và {@code ADMIN} được ghi ({@code canWrite}).
@@ -29,7 +31,7 @@ public class TransferSettingsController {
         var resale = tryGet(() -> resaleService.get(eventId));
         var gift = tryGet(() -> giftService.get(eventId));
         boolean canWrite = role == StaffRole.OWNER || role == StaffRole.ADMIN;
-        return new TransferSettingsResponse(resale, gift, canWrite);
+        return new TransferSettingsResponse(resale, gift, canWrite, platform.get());
     }
 
     /**

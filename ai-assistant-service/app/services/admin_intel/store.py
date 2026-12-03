@@ -84,14 +84,15 @@ def latest_assessment(event_id: str) -> Optional[dict]:
     return _assessment_row(row) if row else None
 
 
-def latest_assessments(event_ids: list) -> dict:
+def latest_assessments(event_ids: list, *, include_queue: bool = True) -> dict:
     """Bản đánh giá mới nhất của từng sự kiện trong danh sách, trả về dạng `{event_id: đánh giá}`."""
     if not event_ids:
         return {}
     with require_engine().connect() as conn:
         rows = conn.execute(text(f"SELECT DISTINCT ON (event_id) {_ASSESSMENT_COLUMNS} FROM event_risk_assessments "
-                                 "WHERE event_id = ANY(:ids) ORDER BY event_id, created_at DESC, id DESC"),
-                            {"ids": list(event_ids)}).fetchall()
+                                 "WHERE event_id = ANY(:ids) AND (:include_queue OR trigger <> 'queue') "
+                                 "ORDER BY event_id, created_at DESC, id DESC"),
+                            {"ids": list(event_ids), "include_queue": include_queue}).fetchall()
         conn.rollback()
     return {row.event_id: _assessment_row(row) for row in rows}
 

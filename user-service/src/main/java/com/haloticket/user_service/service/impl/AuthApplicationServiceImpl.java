@@ -140,10 +140,13 @@ public class AuthApplicationServiceImpl implements AuthApplicationService {
         keycloak.resetPassword(request.resetToken(), request.password());
     }
 
-    /** Đăng nhập qua Keycloak bằng email và mật khẩu. */
+    /** Đăng nhập qua Keycloak bằng email, mật khẩu và mã OTP (nếu bật 2FA/MFA). */
     @Override
     public AuthResponses.Login login(AuthRequests.Login request) {
-        return keycloak.login(request.email(), request.password());
+        String otp = request.otp() == null || request.otp().isBlank() ? null : request.otp().trim();
+        return otp == null
+                ? keycloak.login(request.email(), request.password())
+                : keycloak.login(request.email(), request.password(), otp);
     }
 
     /** Làm mới token qua Keycloak; báo HTTP 400 nếu thiếu refresh token. */

@@ -97,7 +97,7 @@ public class NotificationScopeGuard {
             if (id != null && !id.isBlank() && !SHARED_ADMIN.equalsIgnoreCase(id)) aliases.add(id);
         } catch (ResponseStatusException exception) {
             if (!allowSubjectOnly || exception.getStatusCode() != HttpStatus.SERVICE_UNAVAILABLE) throw exception;
-            // A verified JWT subject is available even if user-service is temporarily down.
+            // Subject JWT đã xác thực vẫn dùng được ngay cả khi user-service tạm thời gián đoạn.
             log.debug("Could not load user-service alias for authenticated notification session");
         }
         return Set.copyOf(aliases);

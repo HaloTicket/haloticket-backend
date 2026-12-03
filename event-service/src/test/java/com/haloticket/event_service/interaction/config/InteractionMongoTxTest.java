@@ -87,6 +87,30 @@ class InteractionMongoTxTest {
     }
 
     @Test
+    void replicaSetRetriesWriteConflictInsideAFreshTransaction() {
+        MongoDatabaseFactory factory = mock(MongoDatabaseFactory.class);
+        MongoDatabase db = mock(MongoDatabase.class);
+        when(factory.getMongoDatabase()).thenReturn(db);
+        when(db.runCommand(new Document("hello", 1))).thenReturn(new Document("setName", "rs0"));
+        TransactionTemplate template = mock(TransactionTemplate.class);
+        when(template.execute(any())).thenAnswer(invocation -> {
+            TransactionCallback<?> callback = invocation.getArgument(0);
+            return callback.doInTransaction(mock(TransactionStatus.class));
+        });
+        var conflict = new MongoCommandException(new BsonDocument("ok", new BsonInt32(0))
+                .append("code", new BsonInt32(112)).append("codeName", new BsonString("WriteConflict"))
+                .append("errmsg", new BsonString("WriteConflict")), new ServerAddress());
+        AtomicInteger attempts = new AtomicInteger();
+        var tx = new InteractionMongoTx(factory, template);
+        String result = tx.execute(() -> {
+            if (attempts.incrementAndGet() == 1) throw conflict;
+            return "committed";
+        });
+        assertThat(result).isEqualTo("committed");
+        verify(template, times(2)).execute(any());
+    }
+
+    @Test
     void standaloneModeExecutesActionDirectlyOnce() {
         MongoDatabaseFactory factory = mock(MongoDatabaseFactory.class);
         MongoDatabase db = mock(MongoDatabase.class);

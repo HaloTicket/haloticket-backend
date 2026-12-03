@@ -14,7 +14,14 @@ public final class BlogModel {
     public enum AuthorType { ADMIN, ORGANIZER }
 
     /** Các hành động kiểm duyệt và thay đổi trạng thái được ghi vào blog_moderation_logs. */
-    public enum Action { CREATE, SUBMIT, WITHDRAW, APPROVE, REJECT, PUBLISH, UNPUBLISH, ARCHIVE, RESTORE, FEATURE, UNFEATURE, DETACH_TERMS }
+    public enum Action {
+        CREATE, SUBMIT, WITHDRAW, APPROVE, REJECT, REQUEST_CHANGES, PUBLISH, UNPUBLISH, ARCHIVE, RESTORE, FEATURE, UNFEATURE, DETACH_TERMS,
+        RISK_QUEUED, RISK_STARTED, RISK_COMPLETED, RISK_RECHECKED, RISK_FAILED
+    }
+
+    public enum RiskStatus { UNSCORED, QUEUED, RUNNING, COMPLETE, FAILED }
+
+    public enum RiskLevel { LOW, MEDIUM, HIGH }
 
     /** Trạng thái tệp ảnh tải lên; chỉ media READY mới được phiên bản bài viết tham chiếu. */
     public enum MediaStatus { PENDING, READY, REJECTED, DELETED }

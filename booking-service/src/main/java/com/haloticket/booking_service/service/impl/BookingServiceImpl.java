@@ -87,6 +87,12 @@ public class BookingServiceImpl implements BookingService {
         // 422 QUANTITY_OUT_OF_RANGE khi số lượng của một loại vé nhỏ hơn minPerOrder hoặc lớn hơn maxPerOrder
         orderLimitValidator.validate(request);
 
+        EventResponse eventResp = eventServiceClient.getEventById(eventId);
+        if (eventResp == null) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "EVENT_SALES_STATUS_UNAVAILABLE");
+        if (eventResp.isOrganizerSalesPaused()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "EVENT_SALES_PAUSED");
+        }
+
         // 1. lấy khóa phân tán Redisson theo sự kiện
         String lockKey = "lock:event:" + eventId + ":booking";
         RLock lock = redissonClient.getLock(lockKey);
@@ -94,8 +100,7 @@ public class BookingServiceImpl implements BookingService {
         try {
             // kiểm tra thời gian mở bán của suất chiếu
             if (request.getShowtimeId() != null) {
-                EventResponse eventResp = eventServiceClient.getEventById(eventId);
-                if (eventResp != null && eventResp.getShowtimes() != null) {
+                if (eventResp.getShowtimes() != null) {
                     EventShowtimeDto showtime = eventResp.getShowtimes().stream()
                             .filter(st -> request.getShowtimeId().equals(st.getId()))
                             .findFirst().orElse(null);

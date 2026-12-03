@@ -11,11 +11,18 @@ import org.springframework.web.server.ResponseStatusException;
 
 /** Tạo dấu vân tay (HMAC-SHA256) từ số giấy tờ để phát hiện một giấy tờ bị dùng cho nhiều tài khoản mà không lưu số gốc. */
 public class IdentityFingerprint {
+    private static final String LOCAL_PREFIX = "local:";
     private final byte[] secret;
+    private final boolean localTestEnabled;
 
     /** Tạo bộ băm với khóa bí mật; khóa rỗng vẫn được tạo nhưng {@link #requireConfigured()} sẽ báo chưa cấu hình. */
     public IdentityFingerprint(String secret) {
+        this(secret, false);
+    }
+
+    public IdentityFingerprint(String secret, boolean localTestEnabled) {
         this.secret = (secret == null ? "" : secret).getBytes(StandardCharsets.UTF_8);
+        this.localTestEnabled = localTestEnabled;
     }
 
     /**
@@ -37,12 +44,33 @@ public class IdentityFingerprint {
      * @throws ResponseStatusException HTTP 503 khi chưa cấu hình khóa
      */
     public String create(String documentNumber) {
+        return digest(normalize(documentNumber));
+    }
+
+    public String createForAccount(String documentNumber, String userId) {
+        if (!localTestEnabled) return create(documentNumber);
+        String hash = digest(LOCAL_PREFIX + userId + ":" + normalize(documentNumber));
+        return LOCAL_PREFIX + hash.substring(LOCAL_PREFIX.length());
+    }
+
+    public boolean accepts(String fingerprint) {
+        return localTestEnabled || fingerprint == null || !fingerprint.startsWith(LOCAL_PREFIX);
+    }
+
+    public boolean isLocalTestEnabled() {
+        return localTestEnabled;
+    }
+
+    private String normalize(String documentNumber) {
+        return documentNumber == null ? "" : documentNumber.replaceAll("[^A-Za-z0-9]", "").toUpperCase(Locale.ROOT);
+    }
+
+    private String digest(String value) {
         requireConfigured();
-        String normalized = documentNumber == null ? "" : documentNumber.replaceAll("[^A-Za-z0-9]", "").toUpperCase(Locale.ROOT);
         try {
             Mac mac = Mac.getInstance("HmacSHA256");
             mac.init(new SecretKeySpec(secret, "HmacSHA256"));
-            return HexFormat.of().formatHex(mac.doFinal(normalized.getBytes(StandardCharsets.UTF_8)));
+            return HexFormat.of().formatHex(mac.doFinal(value.getBytes(StandardCharsets.UTF_8)));
         } catch (GeneralSecurityException exception) {
             throw new IllegalStateException("Cannot create document fingerprint", exception);
         }

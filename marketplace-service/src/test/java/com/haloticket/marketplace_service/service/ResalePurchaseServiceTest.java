@@ -9,6 +9,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -140,6 +141,25 @@ class ResalePurchaseServiceTest {
         assertThat(fixture.transaction.getSagaId()).isNotBlank();
         verify(fixture.outbox, times(1)).save(any());
         verify(fixture.transfers, times(1)).save(any());
+    }
+
+    @Test
+    void replayDuringOrAfterRefundMustMatchOriginalPaymentAndAmount() {
+        Fixture fixture = new Fixture();
+        fixture.transaction.setPaymentId("payment-1");
+        when(fixture.transactions.findById("tx-1")).thenReturn(Optional.of(fixture.transaction));
+
+        for (var status : List.of(MarketplaceTransactionStatus.REFUND_PENDING, MarketplaceTransactionStatus.REFUNDED)) {
+            fixture.transaction.setStatus(status);
+            fixture.service.handlePaymentCompleted("tx-1", "payment-1", new BigDecimal("120000.00"));
+            assertThatThrownBy(() -> fixture.service.handlePaymentCompleted("tx-1", "other-payment", new BigDecimal("120000")))
+                    .isInstanceOf(IllegalStateException.class);
+            assertThatThrownBy(() -> fixture.service.handlePaymentCompleted("tx-1", "payment-1", new BigDecimal("120001")))
+                    .isInstanceOf(IllegalStateException.class);
+            assertThat(fixture.transaction.getStatus()).isEqualTo(status);
+        }
+
+        verifyNoInteractions(fixture.outbox, fixture.transfers, fixture.sagas);
     }
 
     @Test

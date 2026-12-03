@@ -197,7 +197,7 @@ public class OrganizerAnnouncementService {
         String serialized = content.category().name() + ":" + content.title().length() + ":" + content.title()
                 + content.message();
         if (!AnnouncementTarget.CUSTOMER_ALL.equals(target)) {
-            // Keep the original digest for legacy CUSTOMER ALL idempotency keys.
+            // Giữ nguyên định dạng băm cũ cho khóa chống trùng lặp của nhóm CUSTOMER ALL trước đây.
             serialized = target + "\n" + serialized;
         }
         try {

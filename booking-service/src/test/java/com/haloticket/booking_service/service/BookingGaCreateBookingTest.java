@@ -99,8 +99,25 @@ class BookingGaCreateBookingTest {
         properties.setInternalToken(TOKEN);
         GaReservationService ga = new GaReservationService(properties, stockClient, new ObjectMapper());
         events = mock(EventServiceClient.class);
+        when(events.getEventById("event-1")).thenReturn(new EventResponse());
         service = new BookingServiceImpl(bookings, seatReservations, outbox, redisson, redis, new ObjectMapper(),
                 events, mock(TicketServiceClient.class), ga, mock(OrderLimitValidator.class), new OrderShapeValidator());
+    }
+
+    @Test
+    void blocksNewBookingWithoutShowtimeBeforeReservingStockWhenSalesArePaused() {
+        var event = new EventResponse();
+        event.setOrganizerSalesPaused(true);
+        when(events.getEventById("event-1")).thenReturn(event);
+        BookingCreateRequest request = request("u1", List.of(), item(GA, 2, true));
+        request.setShowtimeId(null);
+
+        assertThatThrownBy(() -> service.createBooking(request))
+                .isInstanceOfSatisfying(ResponseStatusException.class, error -> {
+                    assertThat(error.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+                    assertThat(error.getReason()).isEqualTo("EVENT_SALES_PAUSED");
+                });
+        verifyNoInteractions(bookings, stockClient, redisson);
     }
 
     private static BookingItemRequest item(String typeId, int quantity, Boolean ga) {

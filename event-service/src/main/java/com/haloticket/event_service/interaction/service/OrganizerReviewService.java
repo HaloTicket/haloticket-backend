@@ -6,6 +6,7 @@ import com.haloticket.event_service.event.repository.EventRepository;
 import com.haloticket.event_service.interaction.config.InteractionMongoTx;
 import com.haloticket.event_service.interaction.document.ReviewDocument;
 import com.haloticket.event_service.interaction.document.ReviewReplyDocument;
+import com.haloticket.event_service.interaction.document.InteractionRisk;
 import com.haloticket.event_service.interaction.dto.InteractionDtos.*;
 import com.haloticket.event_service.interaction.exception.InteractionException;
 import com.haloticket.event_service.interaction.model.InteractionModel.ReplyStatus;
@@ -22,8 +23,10 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
@@ -197,6 +200,7 @@ public class OrganizerReviewService {
                     .build();
         }
 
+        draftReply.setRisk(InteractionRisk.queued(false));
         ReviewReplyDocument reply;
         try {
             reply = interactionMongoTx.execute(() -> {
@@ -206,8 +210,8 @@ public class OrganizerReviewService {
                 } catch (DuplicateKeyException dup) {
                     throw new InteractionException(HttpStatus.CONFLICT, "REPLY_ALREADY_EXISTS", "Đánh giá này đã có phản hồi");
                 }
-                review.setReplyCount(1);
-                reviewRepository.save(review);
+                mongoTemplate.updateFirst(Query.query(Criteria.where("_id").is(review.getId())),
+                        Update.update("replyCount", 1), ReviewDocument.class);
                 notificationService.notifyReviewReplied(event, review, persisted, userId);
                 return persisted;
             });
@@ -240,11 +244,11 @@ public class OrganizerReviewService {
         ReviewReplyDocument reply = replyRepository.findByReviewId(reviewId)
                 .filter(r -> r.getStatus() != ReplyStatus.DELETED)
                 .orElseThrow(() -> new InteractionException(HttpStatus.NOT_FOUND, "REPLY_NOT_FOUND"));
-        reply.setContent(content);
-        reply.setAuthorId(userId);
-        reply.setVersion(reply.getVersion() + 1);
-        reply.setUpdatedAt(Instant.now());
-        reply = replyRepository.save(reply);
+        reply = mongoTemplate.findAndModify(Query.query(Criteria.where("_id").is(reply.getId()).and("status").ne(ReplyStatus.DELETED)),
+                new Update().set("content", content).set("authorId", userId).set("risk", InteractionRisk.queued(true))
+                        .inc("version", 1).set("updatedAt", Instant.now()),
+                FindAndModifyOptions.options().returnNew(true), ReviewReplyDocument.class);
+        if (reply == null) throw new InteractionException(HttpStatus.NOT_FOUND, "REPLY_NOT_FOUND");
 
         cache.evictEventAndOrganizer(review.getEventId(), review.getOrganizerId());
 
@@ -269,13 +273,15 @@ public class OrganizerReviewService {
         if (reply.getStatus() == ReplyStatus.DELETED) {
             return;
         }
-        reply.setStatus(ReplyStatus.DELETED);
-        reply.setDeletedAt(Instant.now());
-        reply.setUpdatedAt(Instant.now());
-        replyRepository.save(reply);
-
-        review.setReplyCount(0);
-        reviewRepository.save(review);
+        Instant now = Instant.now();
+        interactionMongoTx.run(() -> {
+            var deleted = mongoTemplate.updateFirst(Query.query(Criteria.where("_id").is(reply.getId()).and("status").ne(ReplyStatus.DELETED)),
+                    Update.update("status", ReplyStatus.DELETED).set("deletedAt", now).set("updatedAt", now), ReviewReplyDocument.class);
+            if (deleted.getModifiedCount() > 0) {
+                mongoTemplate.updateFirst(Query.query(Criteria.where("_id").is(review.getId())),
+                        Update.update("replyCount", 0), ReviewDocument.class);
+            }
+        });
         cache.evictEventAndOrganizer(review.getEventId(), review.getOrganizerId());
     }
 

@@ -43,7 +43,7 @@ public class OrganizerRecipients {
         Function<String, List<Ownership>> owners = after -> directory.ticketOwners(eventId, actorId,
                 selector(target.ticketTypeId()), selector(target.showtimeId()), after, PAGE_SIZE);
         if (target.scope() == AnnouncementTarget.Scope.NOT_CHECKED_IN) {
-            // An owner can have VALID and USED tickets under different aliases for the same account.
+            // Một chủ vé có thể có vé VALID và USED dưới các bí danh khác nhau của cùng một tài khoản.
             var valid = new HashSet<String>();
             var checkedIn = new HashSet<String>();
             pages(owners, Ownership::ownerId, checkpoint, rows -> {

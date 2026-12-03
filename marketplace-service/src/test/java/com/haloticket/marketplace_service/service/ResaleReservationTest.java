@@ -135,10 +135,12 @@ class ResaleReservationTest {
         when(transactions.findFirstByTicketListing_IdAndBuyerIdAndStatusIn(eq("listing-1"), eq("buyer-1"), any()))
                 .thenReturn(Optional.of(transaction));
 
-        var result = service(listings, transactions).reserveListing("buyer-1", "new-browser-key", "listing-1");
+        EventTransferPolicyService gate = mock(EventTransferPolicyService.class);
+        var result = service(listings, transactions, gate).reserveListing("buyer-1", "new-browser-key", "listing-1");
 
         assertThat(result.transactionId()).isEqualTo("transaction-1");
         verify(transactions, never()).save(any());
+        verifyNoInteractions(gate);
     }
 
     @Test
@@ -207,10 +209,15 @@ class ResaleReservationTest {
     }
 
     private static TicketListingService service(TicketListingRepository listings, MarketplaceTransactionRepository transactions) {
+        return service(listings, transactions, mock(EventTransferPolicyService.class));
+    }
+
+    private static TicketListingService service(TicketListingRepository listings, MarketplaceTransactionRepository transactions,
+                                                EventTransferPolicyService gate) {
         return new TicketListingService(listings, mock(MarketplaceSagaRepository.class), mock(OutboxEventRepository.class),
                 mock(TicketTransferRepository.class), transactions, mock(TicketServiceClient.class),
                 mock(EventServiceClient.class), mock(UserServiceClient.class), new ObjectMapper(),
-                mock(EventTransferPolicyService.class));
+                gate);
     }
 
     private static TicketListing listing(String sellerId, ListingStatus status) {

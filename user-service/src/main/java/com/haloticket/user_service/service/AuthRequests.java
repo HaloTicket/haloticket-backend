@@ -16,8 +16,10 @@ public final class AuthRequests {
     public record OtpVerify(String challengeId, String otp) {}
     /** Đặt mật khẩu mới bằng reset token. */
     public record PasswordReset(String resetToken, String password) {}
-    /** Đăng nhập bằng email và mật khẩu. */
-    public record Login(String email, String password) {}
+    /** Đăng nhập bằng email, mật khẩu và mã OTP (tùy chọn khi bật 2FA/MFA). */
+    public record Login(String email, String password, String otp) {
+        public Login(String email, String password) { this(email, password, null); }
+    }
     /** Làm mới token bằng refresh token và client id. */
     public record Refresh(String refreshToken, String clientId) {}
 }

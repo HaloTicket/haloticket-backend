@@ -99,6 +99,30 @@ class BookingReissueServiceTest {
     }
 
     @Test
+    void adminReissueChecksThePreviewAgainstTheCurrentPaidOrder() {
+        Booking booking = paid("admin-b1", 3);
+        when(bookings.findByIdForUpdate("admin-b1")).thenReturn(Optional.of(booking));
+        issued("admin-b1", 2);
+
+        assertThatThrownBy(() -> service.reissueForAdmin("admin-b1", 3, 1))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
+        verify(kafka, never()).send(anyString(), anyString(), anyString());
+
+        originalMessage("admin-b1");
+        assertThat(service.reissueForAdmin("admin-b1", 3, 2).result()).isEqualTo(BookingReissueService.Result.REQUESTED);
+        verify(bookings).markReissueRequested(eq("admin-b1"), any());
+    }
+
+    @Test
+    void adminReissueDoesNotProceedIfIssuedTicketsCannotBeCounted() {
+        when(bookings.findByIdForUpdate("admin-b1")).thenReturn(Optional.of(paid("admin-b1", 3)));
+        when(tickets.issuedCounts(any(), any())).thenThrow(new IllegalStateException("down"));
+        assertThatThrownBy(() -> service.reissueForAdmin("admin-b1", 3, 1))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE));
+        verify(kafka, never()).send(anyString(), anyString(), anyString());
+    }
+
+    @Test
     void askingAgainWithinThirtySecondsIsTooSoonAndTellsHowLongToWait() {
         Booking b = paid("b1", 1);
         b.setLastReissueAt(LocalDateTime.now().minusSeconds(10));

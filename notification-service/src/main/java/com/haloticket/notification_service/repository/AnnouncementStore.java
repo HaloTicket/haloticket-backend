@@ -75,8 +75,19 @@ public class AnnouncementStore {
         var eligible = new Criteria().orOperator(
                 Criteria.where("status").is(QUEUED).and("availableAt").lte(now),
                 Criteria.where("status").is(PROCESSING).and("leaseUntil").lte(now));
+        return claim(eligible, Update.update("status", PROCESSING), now);
+    }
+
+    public AdminAnnouncement claimEmail() {
+        Instant now = Instant.now();
+        var eligible = Criteria.where("emailPending").is(true).and("status").is(COMPLETED).and("availableAt").lte(now)
+                .orOperator(Criteria.where("leaseUntil").is(null), Criteria.where("leaseUntil").lte(now));
+        return claim(eligible, new Update(), now);
+    }
+
+    private AdminAnnouncement claim(Criteria eligible, Update update, Instant now) {
         return mongo.findAndModify(Query.query(eligible).with(Sort.by("createdAt", "id")),
-                Update.update("status", PROCESSING).set("leaseToken", UUID.randomUUID().toString())
+                update.set("leaseToken", UUID.randomUUID().toString())
                         .set("leaseUntil", now.plus(LEASE)).inc("attempts", 1),
                 FindAndModifyOptions.options().returnNew(true), AdminAnnouncement.class);
     }
@@ -113,9 +124,35 @@ public class AnnouncementStore {
         return mongo.find(pending.with(Sort.by("id")).limit(size), AnnouncementRecipient.class);
     }
 
+    public List<AnnouncementRecipient> pendingEmailRecipients(AdminAnnouncement job, int size) {
+        Query pending = snapshot(job.getId(), job.getSnapshotId()).addCriteria(Criteria.where("emailStatus").is(null));
+        return mongo.find(pending.with(Sort.by("id")).limit(size), AnnouncementRecipient.class);
+    }
+
     public void markDelivered(AnnouncementRecipient recipient) {
         mongo.updateFirst(Query.query(Criteria.where("id").is(recipient.id()).and("deliveredAt").is(null)),
                 Update.update("deliveredAt", Instant.now()), AnnouncementRecipient.class);
+    }
+
+    /** Đánh dấu đã gửi email thành công cho người nhận (chỉ ghi nếu chưa có trạng thái email). */
+    public void markEmailSent(AnnouncementRecipient recipient) {
+        mongo.updateFirst(Query.query(Criteria.where("id").is(recipient.id()).and("emailStatus").is(null)),
+                Update.update("emailSentAt", Instant.now()).set("emailStatus", AnnouncementRecipient.EMAIL_SENT),
+                AnnouncementRecipient.class);
+    }
+
+    /** Đánh dấu gửi email thất bại cho người nhận để không gửi lặp lại khi phục hồi lease. */
+    public void markEmailFailed(AnnouncementRecipient recipient) {
+        mongo.updateFirst(Query.query(Criteria.where("id").is(recipient.id()).and("emailStatus").is(null)),
+                Update.update("emailStatus", AnnouncementRecipient.EMAIL_FAILED),
+                AnnouncementRecipient.class);
+    }
+
+    /** Đếm số người nhận trong snapshot hiện tại theo trạng thái gửi email. */
+    public long countEmailStatus(String announcementId, String snapshotId, String emailStatus) {
+        if (snapshotId == null) return 0;
+        return mongo.count(snapshot(announcementId, snapshotId)
+                .addCriteria(Criteria.where("emailStatus").is(emailStatus)), AnnouncementRecipient.class);
     }
 
     public long countStoredNotifications(String id) {
@@ -124,20 +161,27 @@ public class AnnouncementStore {
     }
 
     public void complete(AdminAnnouncement job) {
-        updateOwned(job, releaseLease(Update.update("status", COMPLETED).unset("errorCode")));
+        updateOwned(job, releaseLease(Update.update("status", COMPLETED).unset("errorCode").unset("emailPending")));
+    }
+
+    /** Ghi nhận hộp thư đã xong và chuyển sang hàng đợi email trong cùng một lần cập nhật MongoDB. */
+    public void queueEmail(AdminAnnouncement job) {
+        updateOwned(job, releaseLease(Update.update("status", COMPLETED).set("emailPending", true)
+                .set("availableAt", Instant.now()).set("attempts", 0).unset("errorCode")));
     }
 
     public void retry(AdminAnnouncement job) {
-        updateOwned(job, releaseLease(Update.update("status", QUEUED)
+        var status = job.isEmailPending() ? COMPLETED : QUEUED;
+        updateOwned(job, releaseLease(Update.update("status", status)
                 .set("availableAt", Instant.now().plusSeconds(1L << Math.min(job.getAttempts(), 10)))));
     }
 
     public void fail(AdminAnnouncement job, String code) {
-        updateOwned(job, releaseLease(Update.update("status", FAILED).set("errorCode", code)));
+        updateOwned(job, releaseLease(Update.update("status", FAILED).set("errorCode", code).unset("emailPending")));
     }
 
     private boolean updateOwned(AdminAnnouncement job, Update update) {
-        Query owned = Query.query(Criteria.where("id").is(job.getId()).and("status").is(PROCESSING)
+        Query owned = Query.query(Criteria.where("id").is(job.getId()).and("status").is(job.getStatus())
                 .and("leaseToken").is(job.getLeaseToken()).and("leaseUntil").gt(Instant.now()));
         return mongo.updateFirst(owned, update, AdminAnnouncement.class).getMatchedCount() == 1;
     }

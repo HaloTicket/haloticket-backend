@@ -6,6 +6,15 @@ import java.time.Instant;
 /** Feign client gọi event-service để lấy chính sách bán lại, chính sách tặng vé và quyền của người gọi trên sự kiện. */
 @FeignClient(name="event-service", path="/api/events")
 public interface EventServiceClient {
+    @GetMapping("/transfer-platform-policy")
+    PlatformTransferPolicy getPlatformTransferPolicy();
+
+    @GetMapping("/{eventId}/resale-policy")
+    ResalePolicyResponse getPublicResalePolicy(@PathVariable("eventId") String eventId);
+
+    record PlatformTransferPolicy(long version, boolean resaleEnabled, BigDecimal minResalePercent,
+                                  BigDecimal maxResalePercent, BigDecimal maxServiceFeePercent,
+                                  boolean giftEnabled, boolean requireGiftEkyc, int maxGiftCount) {}
     /** Lấy chính sách bán lại vé của sự kiện. */
     @GetMapping("/{eventId}/resale-policy")
     ResalePolicyResponse getResalePolicy(@RequestHeader("Authorization") String authorization, @PathVariable("eventId") String eventId);

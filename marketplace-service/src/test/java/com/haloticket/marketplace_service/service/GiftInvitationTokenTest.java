@@ -130,6 +130,18 @@ class GiftInvitationTokenTest {
     }
 
     @Test
+    void retryOfAcceptedInvitationDoesNotQueueAnotherOwnershipTransfer() {
+        givenPendingGift(hashToken(TOKEN));
+        var first = service.acceptGift("recipient", "Bearer t", SAGA_ID, TOKEN);
+        var retry = service.acceptGift("recipient", "Bearer t", SAGA_ID, TOKEN);
+
+        assertThat(retry.state()).isEqualTo(first.state()).isEqualTo(SagaState.WAITING_TRANSFER);
+        verify(outbox, times(1)).save(any(OutboxEvent.class));
+        assertThatThrownBy(() -> service.acceptGift("someone-else", "Bearer t", SAGA_ID, TOKEN))
+                .isInstanceOf(ResponseStatusException.class).hasMessageContaining("GIFT_INVITATION_INVALID");
+    }
+
+    @Test
     void giftInvitation_nullHash_isRejectedEvenWithToken() {
         givenPendingGift(null);
         assertInvitationRejected(TOKEN);

@@ -16,10 +16,14 @@ import com.haloticket.event_service.interaction.repository.*;
 import com.haloticket.event_service.shared.authz.EventAccessService;
 import com.haloticket.event_service.shared.client.InternalUserResponse;
 import lombok.RequiredArgsConstructor;
+import org.bson.Document;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.aggregation.Aggregation;
+import org.springframework.data.mongodb.core.aggregation.AggregationUpdate;
+import org.springframework.data.mongodb.core.aggregation.ConditionalOperators;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
@@ -54,6 +58,7 @@ public class ReportAndModerationService {
     private final MongoTemplate mongoTemplate;
     private final BlogPostRepository blogPostRepository;
     private final BlogRevisionRepository blogRevisionRepository;
+    private final InteractionRiskService riskService;
 
     public ReportItem createReport(String reporterId, CreateReportRequest request) {
         rateLimiter.checkReportCreate(reporterId);
@@ -91,12 +96,13 @@ public class ReportAndModerationService {
                 .build();
         InteractionReportDocument report = interactionMongoTx.execute(() -> {
             InteractionReportDocument persisted = reportRepository.save(draft);
+            riskService.queueIfMissing(targetType, targetId);
             syncPendingReportCount(targetType, targetId);
             notificationService.notifyReportCreated(
                     persisted, targetCtx.event(), targetCtx.post(), targetCtx.review(), targetCtx.comment());
             return persisted;
         });
-        return toReportItem(report, snapshot, Map.of(), 1L);
+        return toReportItem(report, snapshot, Map.of(), 1L, null);
     }
 
     public AdminInteractionSummaryDto getAdminSummary() {
@@ -123,7 +129,7 @@ public class ReportAndModerationService {
 
     public PageResult<AdminReviewItem> listAdminReviews(
             String keyword, String organizerId, String eventId, Integer rating, String status,
-            Boolean reportedOnly, LocalDate dateFrom, LocalDate dateTo,
+            Boolean reportedOnly, String risk, LocalDate dateFrom, LocalDate dateTo,
             String sortBy, String sortDirection, int page, int pageSize) {
         eventAccessService.requirePlatformAdmin();
         int safePage = InteractionHelper.clampPage(page);
@@ -142,17 +148,17 @@ public class ReportAndModerationService {
         if (keyword != null && !keyword.isBlank()) {
             criteria.add(Criteria.where("content").regex(Pattern.quote(keyword.trim()), "i"));
         }
+        InteractionRisk.filter(criteria, risk);
         InteractionHelper.appendDateRange(criteria, dateFrom, dateTo);
 
-        Query query = criteria.isEmpty() ? new Query() : new Query(new Criteria().andOperator(criteria.toArray(new Criteria[0])));
-        long total = mongoTemplate.count(query, ReviewDocument.class);
+        Criteria filter = combinedCriteria(criteria);
+        long total = mongoTemplate.count(Query.query(filter), ReviewDocument.class);
         if (total == 0) {
             return InteractionHelper.pageResult(List.of(), safePage, safeSize, 0);
         }
         String sortField = "rating".equals(sortBy) ? "rating" : "createdAt";
-        List<ReviewDocument> docs = mongoTemplate.find(
-                query.with(PageRequest.of(safePage, safeSize, adminSort(sortField, sortDirection))),
-                ReviewDocument.class);
+        List<ReviewDocument> docs = findAdminContent(
+                filter, ReviewDocument.class, sortBy, sortField, sortDirection, safePage, safeSize);
 
         Map<String, Event> eventsMap = helper.eventsById(docs.stream().map(ReviewDocument::getEventId).collect(Collectors.toSet()));
         Map<String, EventOrganizer> orgsMap = helper.organizersById(
@@ -169,7 +175,7 @@ public class ReportAndModerationService {
                     d.getUserId(), InteractionHelper.displayUserName(user, "Khách hàng"),
                     d.getRating(), d.getContent(), helper.toMediaDtos(d.getMedia()),
                     d.getStatus().name(), d.getPendingReportCount(), d.getHelpfulCount(),
-                    d.getReplyCount() > 0, d.getCreatedAt(), d.getUpdatedAt()
+                    d.getReplyCount() > 0, d.getCreatedAt(), d.getUpdatedAt(), riskSummary(d.getRisk())
             );
         }).toList();
         return InteractionHelper.pageResult(items, safePage, safeSize, total);
@@ -177,8 +183,8 @@ public class ReportAndModerationService {
 
     @Transactional(readOnly = true)
     public PageResult<AdminCommentItem> listAdminComments(
-            String keyword, String targetType, String status, Boolean reportedOnly, LocalDate dateFrom,
-            LocalDate dateTo, String sortDirection, int page, int pageSize) {
+            String keyword, String targetType, String status, Boolean reportedOnly, String risk, LocalDate dateFrom,
+            LocalDate dateTo, String sortBy, String sortDirection, int page, int pageSize) {
         eventAccessService.requirePlatformAdmin();
         int safePage = InteractionHelper.clampPage(page);
         int safeSize = InteractionHelper.clampPageSize(pageSize);
@@ -196,16 +202,16 @@ public class ReportAndModerationService {
         if (keyword != null && !keyword.isBlank()) {
             criteria.add(Criteria.where("content").regex(Pattern.quote(keyword.trim()), "i"));
         }
+        InteractionRisk.filter(criteria, risk);
         InteractionHelper.appendDateRange(criteria, dateFrom, dateTo);
 
-        Query query = criteria.isEmpty() ? new Query() : new Query(new Criteria().andOperator(criteria.toArray(new Criteria[0])));
-        long total = mongoTemplate.count(query, CommentDocument.class);
+        Criteria filter = combinedCriteria(criteria);
+        long total = mongoTemplate.count(Query.query(filter), CommentDocument.class);
         if (total == 0) {
             return InteractionHelper.pageResult(List.of(), safePage, safeSize, 0);
         }
-        List<CommentDocument> docs = mongoTemplate.find(
-                query.with(PageRequest.of(safePage, safeSize, adminSort("createdAt", sortDirection))),
-                CommentDocument.class);
+        List<CommentDocument> docs = findAdminContent(
+                filter, CommentDocument.class, sortBy, "createdAt", sortDirection, safePage, safeSize);
 
         Set<String> eventIds = docs.stream()
                 .filter(c -> c.getTargetType() == CommentTargetType.EVENT)
@@ -255,7 +261,7 @@ public class ReportAndModerationService {
                     targetSlug, organizer == null ? null : organizer.getName(), targetAuthorName,
                     d.getAuthorId(), InteractionHelper.displayUserName(user, "Người dùng"),
                     d.getAuthorType().name(), d.getContent(), d.getStatus().name(),
-                    d.getPendingReportCount(), d.getReplyCount(), d.getCreatedAt(), d.getUpdatedAt()
+                    d.getPendingReportCount(), d.getReplyCount(), d.getCreatedAt(), d.getUpdatedAt(), riskSummary(d.getRisk())
             );
         }).toList();
         return InteractionHelper.pageResult(items, safePage, safeSize, total);
@@ -266,8 +272,8 @@ public class ReportAndModerationService {
     }
 
     public PageResult<ReportItem> listAdminReports(
-            String status, String targetType, String keyword, LocalDate dateFrom, LocalDate dateTo,
-            boolean grouped, String sortDirection, int page, int pageSize) {
+            String status, String targetType, String keyword, String risk, LocalDate dateFrom, LocalDate dateTo,
+            boolean grouped, String sortBy, String sortDirection, int page, int pageSize) {
         eventAccessService.requirePlatformAdmin();
         int safePage = InteractionHelper.clampPage(page);
         int safeSize = InteractionHelper.clampPageSize(pageSize);
@@ -281,10 +287,13 @@ public class ReportAndModerationService {
         }
         InteractionHelper.appendDateRange(criteria, dateFrom, dateTo);
         String term = keyword == null ? "" : keyword.strip().toLowerCase(Locale.ROOT);
+        String riskFilter = InteractionRisk.validatedFilter(risk);
+        boolean filterByRisk = !riskFilter.isEmpty();
+        boolean sortByRisk = "riskScore".equals(sortBy);
+        boolean searchByTerm = !term.isEmpty();
 
-        Query query = criteria.isEmpty() ? new Query() : new Query(new Criteria().andOperator(criteria.toArray(new Criteria[0])));
-
-        if (!grouped && term.isEmpty()) {
+        Query query = Query.query(combinedCriteria(criteria));
+        if (!grouped && !searchByTerm && !filterByRisk && !sortByRisk) {
             long total = mongoTemplate.count(query, InteractionReportDocument.class);
             if (total == 0) {
                 return InteractionHelper.pageResult(List.of(), safePage, safeSize, 0);
@@ -299,45 +308,61 @@ public class ReportAndModerationService {
         boolean ascending = "ASC".equalsIgnoreCase(sortDirection);
         List<InteractionReportDocument> all = mongoTemplate.find(
                 query.with(adminSort("createdAt", !grouped && ascending ? "ASC" : "DESC")), InteractionReportDocument.class);
-        if (!term.isEmpty()) {
-            // ponytail: resolve search candidates on demand. Add an indexed projection if report volume warrants it.
-            Map<String, ReportItem> matches = mapReportItems(all).stream()
-                    .filter(item -> containsReportTerm(item.targetSnippet(), term)
-                            || containsReportTerm(item.reporterName(), term) || containsReportTerm(item.description(), term))
-                    .collect(Collectors.toMap(ReportItem::id, item -> item));
-            all = all.stream().filter(report -> matches.containsKey(report.getId())).toList();
-            if (!grouped) {
-                List<ReportItem> items = all.stream().skip((long) safePage * safeSize).limit(safeSize)
-                        .map(report -> matches.get(report.getId())).toList();
-                return InteractionHelper.pageResult(items, safePage, safeSize, all.size());
-            }
+        boolean needsAllTargets = searchByTerm || filterByRisk || sortByRisk;
+        Map<TargetKey, TargetSnapshot> targets = needsAllTargets ? loadTargetSnapshots(all) : Map.of();
+        if (filterByRisk) {
+            all = all.stream().filter(report -> InteractionRisk.matches(targetRisk(targets, report), riskFilter)).toList();
         }
-        Map<String, List<InteractionReportDocument>> groups = new LinkedHashMap<>();
+        Map<String, InternalUserResponse> users = searchByTerm ? loadReportUsers(all) : Map.of();
+        if (searchByTerm) {
+            all = all.stream().filter(report -> {
+                TargetSnapshot target = targets.get(TargetKey.of(report));
+                return containsReportTerm(target == null ? null : target.snippet(), term)
+                        || containsReportTerm(reporterName(report, users), term)
+                        || containsReportTerm(report.getDescription(), term);
+            }).toList();
+        }
+
+        Comparator<InteractionReportDocument> byDate = Comparator
+                .comparing(InteractionReportDocument::getCreatedAt, Comparator.nullsFirst(Comparator.naturalOrder()));
+        if (!ascending) byDate = byDate.reversed();
+        Comparator<InteractionReportDocument> ordering = byDate.thenComparing(InteractionReportDocument::getId);
+        if (sortByRisk) {
+            Comparator<Integer> scoreOrder = ascending ? Comparator.naturalOrder() : Comparator.reverseOrder();
+            ordering = Comparator.comparing((InteractionReportDocument report) -> {
+                InteractionRisk assessment = targetRisk(targets, report);
+                return assessment == null ? null : assessment.score();
+            }, Comparator.nullsLast(scoreOrder)).thenComparing(ordering);
+        }
+
+        long offset = (long) safePage * safeSize;
+        if (!grouped) {
+            if (sortByRisk) all = all.stream().sorted(ordering).toList();
+            List<InteractionReportDocument> slice = all.stream().skip(offset).limit(safeSize).toList();
+            return InteractionHelper.pageResult(
+                    mapReportItems(slice, Map.of(), targets, searchByTerm ? users : loadReportUsers(slice)),
+                    safePage, safeSize, all.size());
+        }
+
+        Map<TargetKey, List<InteractionReportDocument>> groups = new LinkedHashMap<>();
         for (InteractionReportDocument r : all) {
-            groups.computeIfAbsent(r.getTargetType().name() + ":" + r.getTargetId(), k -> new ArrayList<>()).add(r);
+            groups.computeIfAbsent(TargetKey.of(r), k -> new ArrayList<>()).add(r);
         }
-        List<Map.Entry<String, List<InteractionReportDocument>>> list = new ArrayList<>(groups.entrySet());
         groups.values().forEach(group -> group.stream().filter(r -> r.getStatus() == ReportStatus.PENDING)
                 .findFirst().filter(r -> r != group.getFirst()).ifPresent(pending -> {
                     group.remove(pending);
                     group.addFirst(pending);
                 }));
-        Comparator<InteractionReportDocument> byDate = Comparator
-                .comparing(InteractionReportDocument::getCreatedAt, Comparator.nullsFirst(Comparator.naturalOrder()));
-        if (!ascending) byDate = byDate.reversed();
-        list.sort(Comparator.comparing(entry -> entry.getValue().getFirst(), byDate.thenComparing(InteractionReportDocument::getId)));
-        long total = list.size();
-        int from = safePage * safeSize;
-        if (from >= list.size()) {
-            return InteractionHelper.pageResult(List.of(), safePage, safeSize, total);
-        }
-        List<Map.Entry<String, List<InteractionReportDocument>>> slice = list.subList(from, Math.min(from + safeSize, list.size()));
-        List<InteractionReportDocument> representatives = slice.stream().map(e -> e.getValue().get(0)).toList();
+        List<List<InteractionReportDocument>> slice = groups.values().stream()
+                .sorted(Comparator.comparing(List::getFirst, ordering)).skip(offset).limit(safeSize).toList();
+        List<InteractionReportDocument> representatives = slice.stream().map(List::getFirst).toList();
         Map<String, Long> groupPendingCounts = slice.stream().collect(Collectors.toMap(
-                e -> e.getValue().get(0).getId(),
-                e -> e.getValue().stream().filter(r -> r.getStatus() == ReportStatus.PENDING).count()
+                group -> group.getFirst().getId(),
+                group -> group.stream().filter(r -> r.getStatus() == ReportStatus.PENDING).count()
         ));
-        return InteractionHelper.pageResult(mapReportItems(representatives, groupPendingCounts), safePage, safeSize, total);
+        return InteractionHelper.pageResult(mapReportItems(representatives, groupPendingCounts,
+                needsAllTargets ? targets : loadTargetSnapshots(representatives),
+                searchByTerm ? users : loadReportUsers(representatives)), safePage, safeSize, groups.size());
     }
 
     private static boolean containsReportTerm(String text, String term) {
@@ -347,7 +372,6 @@ public class ReportAndModerationService {
     public AdminInteractionDetail getAdminInteractionDetail(String rawType, String id) {
         eventAccessService.requirePlatformAdmin();
         ReportTargetType type = parseTargetType(rawType);
-        List<ReportItem> reports = mapReportItems(reportRepository.findByTargetTypeAndTargetIdOrderByCreatedAtDescIdAsc(type, id));
         List<ModerationLogItem> logs = listAuditLogs(rawType, id);
 
         if (type == ReportTargetType.REVIEW) {
@@ -370,7 +394,8 @@ public class ReportAndModerationService {
                     doc.getAttendanceReference() != null,
                     helper.toMediaDtos(doc.getMedia()),
                     helper.toReplyDto(reply, org),
-                    reports, revisions, logs, doc.getCreatedAt(), doc.getUpdatedAt()
+                    loadDetailReports(type, id, snapshot(doc)), revisions, logs, doc.getCreatedAt(), doc.getUpdatedAt(),
+                    riskDetails(doc.getRisk()), reply == null ? null : riskDetails(reply.getRisk())
             );
         }
 
@@ -384,7 +409,8 @@ public class ReportAndModerationService {
                     reply.getContent(), null, reply.getAuthorId(), InteractionHelper.displayOrganizerName(org),
                     review != null ? review.getEventId() : null, null,
                     reply.getOrganizerId(), InteractionHelper.displayOrganizerName(org),
-                    false, List.of(), null, reports, List.of(), logs, reply.getCreatedAt(), reply.getUpdatedAt()
+                    false, List.of(), null, loadDetailReports(type, id, snapshot(reply)), List.of(), logs,
+                    reply.getCreatedAt(), reply.getUpdatedAt(), riskDetails(reply.getRisk()), null
             );
         }
 
@@ -399,7 +425,8 @@ public class ReportAndModerationService {
                 comment.getContent(), null, comment.getAuthorId(), InteractionHelper.displayUserName(user, "Người dùng"),
                 eventId, ev != null ? ev.getTitle() : null,
                 comment.getOrganizerId(), org != null ? InteractionHelper.displayOrganizerName(org) : null,
-                false, List.of(), null, reports, List.of(), logs, comment.getCreatedAt(), comment.getUpdatedAt()
+                false, List.of(), null, loadDetailReports(type, id, snapshot(comment)), List.of(), logs,
+                comment.getCreatedAt(), comment.getUpdatedAt(), riskDetails(comment.getRisk()), null
         );
     }
 
@@ -466,16 +493,10 @@ public class ReportAndModerationService {
             if (action == ReportResolutionAction.HIDE_CONTENT) {
                 fx = applyVisibilityChange(report.getTargetType(), report.getTargetId(), adminId, true, note);
             } else {
-                moderationLogRepository.save(ModerationLogDocument.builder()
-                        .targetType(report.getTargetType())
-                        .targetId(report.getTargetId())
-                        .actorId(adminId)
-                        .action(ModerationAction.REPORT_DISMISS)
-                        .previousStatus(ReportStatus.PENDING.name())
-                        .newStatus(ReportStatus.DISMISSED.name())
-                        .reason(note)
-                        .createdAt(now)
-                        .build());
+                InteractionRisk risk = findTargetSnapshot(report.getTargetType(), report.getTargetId())
+                        .map(TargetSnapshot::risk).orElse(null);
+                writeModerationLog(report.getTargetType(), report.getTargetId(), adminId, ModerationAction.REPORT_DISMISS,
+                        ReportStatus.PENDING.name(), ReportStatus.DISMISSED.name(), note, now, risk);
             }
 
             syncPendingReportCount(report.getTargetType(), report.getTargetId());
@@ -488,7 +509,8 @@ public class ReportAndModerationService {
         applySideEffectsAfterCommit(sideEffects);
         InteractionReportDocument refreshed = reportRepository.findById(reportId).orElse(report);
         TargetSnapshot snapshot = loadTargetSnapshot(refreshed.getTargetType(), refreshed.getTargetId());
-        return toReportItem(refreshed, snapshot, helper.usersById(List.of(refreshed.getReporterId())), 0L);
+        return toReportItem(refreshed, snapshot, helper.usersById(List.of(refreshed.getReporterId())), 0L,
+                riskSummary(snapshot.risk()));
     }
 
     public List<ModerationLogItem> listAuditLogs(String rawType, String id) {
@@ -497,7 +519,8 @@ public class ReportAndModerationService {
         return moderationLogRepository.findByTargetTypeAndTargetIdOrderByCreatedAtDescIdAsc(type, id).stream()
                 .map(l -> new ModerationLogItem(
                         l.getId(), l.getTargetType().name(), l.getTargetId(), l.getActorId(),
-                        l.getAction().name(), l.getPreviousStatus(), l.getNewStatus(), l.getReason(), l.getCreatedAt()
+                        l.getAction().name(), l.getPreviousStatus(), l.getNewStatus(), l.getReason(), l.getCreatedAt(),
+                        l.getRiskId(), l.getRiskScore(), l.getRiskLevel()
                 ))
                 .toList();
     }
@@ -568,7 +591,7 @@ public class ReportAndModerationService {
             }
             ModerationLogDocument savedLog = writeModerationLog(
                     type, id, adminId, hide ? ModerationAction.HIDE : ModerationAction.RESTORE,
-                    previous.getStatus().name(), next.name(), reason, now);
+                    previous.getStatus().name(), next.name(), reason, now, previous.getRisk());
             if (previous.getStatus() != next) {
                 Event ev = helper.eventsById(List.of(previous.getEventId())).get(previous.getEventId());
                 notificationService.notifyReviewVisibilityChanged(
@@ -602,7 +625,7 @@ public class ReportAndModerationService {
             }
             ModerationLogDocument savedLog = writeModerationLog(
                     type, id, adminId, hide ? ModerationAction.HIDE : ModerationAction.RESTORE,
-                    previous.getStatus().name(), next.name(), reason, now);
+                    previous.getStatus().name(), next.name(), reason, now, previous.getRisk());
             if (previous.getStatus() != next && review != null) {
                 Event ev = helper.eventsById(List.of(review.getEventId())).get(review.getEventId());
                 notificationService.notifyReviewReplyVisibilityChanged(
@@ -630,13 +653,15 @@ public class ReportAndModerationService {
         }
         ModerationLogDocument savedLog = writeModerationLog(
                 type, id, adminId, hide ? ModerationAction.HIDE : ModerationAction.RESTORE,
-                previous.getStatus().name(), next.name(), reason, now);
+                previous.getStatus().name(), next.name(), reason, now, previous.getRisk());
         if (previous.getStatus() != next) {
             if (previous.getParentId() != null && !previous.getParentId().isBlank()) {
-                commentRepository.findById(previous.getParentId()).ifPresent(parent -> {
-                    parent.setReplyCount(Math.max(0L, parent.getReplyCount() + (hide ? -1L : 1L)));
-                    commentRepository.save(parent);
-                });
+                Document adjustedCount = new Document("$add",
+                        List.of(new Document("$ifNull", List.of("$replyCount", 0L)), hide ? -1L : 1L));
+                AggregationUpdate update = AggregationUpdate.from(List.of(Aggregation.stage(
+                        new Document("$set", new Document("replyCount", new Document("$max", List.of(0L, adjustedCount)))))));
+                mongoTemplate.updateFirst(Query.query(Criteria.where("_id").is(previous.getParentId())),
+                        update, CommentDocument.class);
             }
             Event ev = previous.getTargetType() == CommentTargetType.EVENT
                     ? helper.eventsById(List.of(previous.getTargetId())).get(previous.getTargetId()) : null;
@@ -652,7 +677,7 @@ public class ReportAndModerationService {
 
     private ModerationLogDocument writeModerationLog(
             ReportTargetType type, String id, String actorId, ModerationAction action,
-            String prevStatus, String newStatus, String reason, Instant now) {
+            String prevStatus, String newStatus, String reason, Instant now, InteractionRisk risk) {
         return moderationLogRepository.save(ModerationLogDocument.builder()
                 .targetType(type)
                 .targetId(id)
@@ -662,6 +687,9 @@ public class ReportAndModerationService {
                 .newStatus(newStatus)
                 .reason(reason)
                 .createdAt(now)
+                .riskId(risk == null ? null : risk.id())
+                .riskScore(risk == null ? null : risk.score())
+                .riskLevel(risk == null ? null : risk.level())
                 .build());
     }
 
@@ -678,63 +706,118 @@ public class ReportAndModerationService {
         }
     }
 
-    private record TargetSnapshot(String snippet, String status, long version) {}
+    private record TargetKey(ReportTargetType type, String id) {
+        static TargetKey of(InteractionReportDocument report) {
+            return new TargetKey(report.getTargetType(), report.getTargetId());
+        }
+    }
+
+    private record TargetSnapshot(String snippet, String status, long version, InteractionRisk risk) {}
 
     private TargetSnapshot loadTargetSnapshot(ReportTargetType type, String id) {
-        if (type == ReportTargetType.REVIEW) {
-            ReviewDocument r = reviewRepository.findById(id)
-                    .orElseThrow(() -> new InteractionException(HttpStatus.NOT_FOUND, "INVALID_INTERACTION_TARGET"));
-            String snippet = r.getContent() != null ? r.getContent() : (r.getRating() + " sao");
-            return new TargetSnapshot(snippet, r.getStatus().name(), r.getVersion());
-        }
-        if (type == ReportTargetType.REVIEW_REPLY) {
-            ReviewReplyDocument reply = replyRepository.findById(id)
-                    .orElseThrow(() -> new InteractionException(HttpStatus.NOT_FOUND, "INVALID_INTERACTION_TARGET"));
-            return new TargetSnapshot(reply.getContent(), reply.getStatus().name(), reply.getVersion());
-        }
-        CommentDocument c = commentRepository.findById(id)
+        return findTargetSnapshot(type, id)
                 .orElseThrow(() -> new InteractionException(HttpStatus.NOT_FOUND, "INVALID_INTERACTION_TARGET"));
-        return new TargetSnapshot(c.getContent(), c.getStatus().name(), c.getVersion());
+    }
+
+    private Optional<TargetSnapshot> findTargetSnapshot(ReportTargetType type, String id) {
+        return switch (type) {
+            case REVIEW -> reviewRepository.findById(id).map(ReportAndModerationService::snapshot);
+            case REVIEW_REPLY -> replyRepository.findById(id).map(ReportAndModerationService::snapshot);
+            case COMMENT -> commentRepository.findById(id).map(ReportAndModerationService::snapshot);
+        };
+    }
+
+    private static TargetSnapshot snapshot(ReviewDocument review) {
+        String snippet = review.getContent() != null ? review.getContent() : review.getRating() + " sao";
+        return new TargetSnapshot(snippet, review.getStatus().name(), review.getVersion(), review.getRisk());
+    }
+
+    private static TargetSnapshot snapshot(ReviewReplyDocument reply) {
+        return new TargetSnapshot(reply.getContent(), reply.getStatus().name(), reply.getVersion(), reply.getRisk());
+    }
+
+    private static TargetSnapshot snapshot(CommentDocument comment) {
+        return new TargetSnapshot(comment.getContent(), comment.getStatus().name(), comment.getVersion(), comment.getRisk());
+    }
+
+    private Map<TargetKey, TargetSnapshot> loadTargetSnapshots(List<InteractionReportDocument> reports) {
+        Map<ReportTargetType, Set<String>> idsByType = new EnumMap<>(ReportTargetType.class);
+        for (InteractionReportDocument report : reports) {
+            idsByType.computeIfAbsent(report.getTargetType(), type -> new HashSet<>()).add(report.getTargetId());
+        }
+        Map<TargetKey, TargetSnapshot> targets = new HashMap<>();
+        idsByType.forEach((type, ids) -> {
+            switch (type) {
+                case REVIEW -> reviewRepository.findAllById(ids)
+                        .forEach(review -> targets.put(new TargetKey(type, review.getId()), snapshot(review)));
+                case REVIEW_REPLY -> replyRepository.findAllById(ids)
+                        .forEach(reply -> targets.put(new TargetKey(type, reply.getId()), snapshot(reply)));
+                case COMMENT -> commentRepository.findAllById(ids)
+                        .forEach(comment -> targets.put(new TargetKey(type, comment.getId()), snapshot(comment)));
+            }
+        });
+        return targets;
+    }
+
+    private static InteractionRisk targetRisk(Map<TargetKey, TargetSnapshot> targets, InteractionReportDocument report) {
+        TargetSnapshot target = targets.get(TargetKey.of(report));
+        return target == null ? null : target.risk();
+    }
+
+    private List<ReportItem> loadDetailReports(ReportTargetType type, String id, TargetSnapshot target) {
+        List<InteractionReportDocument> reports = reportRepository.findByTargetTypeAndTargetIdOrderByCreatedAtDescIdAsc(type, id);
+        return mapReportItems(reports, Map.of(), Map.of(new TargetKey(type, id), target), loadReportUsers(reports));
+    }
+
+    private Map<String, InternalUserResponse> loadReportUsers(List<InteractionReportDocument> reports) {
+        return helper.usersById(reports.stream().map(InteractionReportDocument::getReporterId).collect(Collectors.toSet()));
     }
 
     private List<ReportItem> mapReportItems(List<InteractionReportDocument> docs) {
-        return mapReportItems(docs, Map.of());
+        return mapReportItems(docs, Map.of(), loadTargetSnapshots(docs), loadReportUsers(docs));
     }
 
-    private List<ReportItem> mapReportItems(List<InteractionReportDocument> docs, Map<String, Long> groupCounts) {
-        if (docs.isEmpty()) return List.of();
-        Map<String, InternalUserResponse> usersMap = helper.usersById(
-                docs.stream().map(InteractionReportDocument::getReporterId).collect(Collectors.toSet()));
+    private List<ReportItem> mapReportItems(
+            List<InteractionReportDocument> docs, Map<String, Long> groupCounts,
+            Map<TargetKey, TargetSnapshot> targets, Map<String, InternalUserResponse> users) {
         return docs.stream().map(r -> {
-            TargetSnapshot snap;
-            try {
-                snap = loadTargetSnapshot(r.getTargetType(), r.getTargetId());
-            } catch (Exception missing) {
-                snap = new TargetSnapshot("", "UNKNOWN", r.getTargetVersion());
-            }
+            TargetSnapshot target = targets.get(TargetKey.of(r));
+            if (target == null) target = new TargetSnapshot("", "UNKNOWN", r.getTargetVersion(), null);
             long count = groupCounts.getOrDefault(r.getId(), r.getStatus() == ReportStatus.PENDING ? 1L : 0L);
-            return toReportItem(r, snap, usersMap, count);
+            return toReportItem(r, target, users, count, riskSummary(target.risk()));
         }).toList();
     }
 
     private static ReportItem toReportItem(
-            InteractionReportDocument r, TargetSnapshot snap, Map<String, InternalUserResponse> usersMap, long groupCount) {
-        InternalUserResponse reporter = usersMap.get(r.getReporterId());
+            InteractionReportDocument r, TargetSnapshot snap,
+            Map<String, InternalUserResponse> users, long groupCount, Map<String, Object> risk) {
         InteractionReportDocument.Resolution res = r.getResolution();
         return new ReportItem(
                 r.getId(), r.getTargetType().name(), r.getTargetId(), r.getTargetVersion(),
-                r.getReporterId(), InteractionHelper.displayUserName(reporter, "Người dùng"),
+                r.getReporterId(), reporterName(r, users),
                 r.getReason().name(), r.getDescription(), r.getStatus().name(),
                 snap.snippet(), snap.status(), groupCount,
                 res != null ? res.getResolvedBy() : null,
                 res != null ? res.getResolvedAt() : null,
                 res != null && res.getAction() != null ? res.getAction().name() : null,
                 res != null ? res.getNote() : null,
-                r.getCreatedAt(), r.getUpdatedAt()
+                r.getCreatedAt(), r.getUpdatedAt(), risk
         );
     }
 
-    private static ReportTargetType parseTargetType(String raw) {
+    private static String reporterName(InteractionReportDocument report, Map<String, InternalUserResponse> users) {
+        return InteractionHelper.displayUserName(users.get(report.getReporterId()), "Người dùng");
+    }
+
+    private static Map<String, Object> riskSummary(InteractionRisk risk) {
+        return risk == null ? null : risk.summary();
+    }
+
+    private static Map<String, Object> riskDetails(InteractionRisk risk) {
+        return risk == null ? null : risk.details();
+    }
+
+    public static ReportTargetType parseTargetType(String raw) {
         try {
             return ReportTargetType.valueOf(raw.trim().toUpperCase(Locale.ROOT));
         } catch (Exception e) {
@@ -756,6 +839,28 @@ public class ReportAndModerationService {
     private static Sort adminSort(String field, String direction) {
         Sort.Direction order = "ASC".equalsIgnoreCase(direction) ? Sort.Direction.ASC : Sort.Direction.DESC;
         return Sort.by(new Sort.Order(order, field), Sort.Order.asc("_id"));
+    }
+
+    private static Criteria combinedCriteria(List<Criteria> criteria) {
+        return criteria.isEmpty() ? new Criteria() : new Criteria().andOperator(criteria);
+    }
+
+    private <T> List<T> findAdminContent(
+            Criteria filter, Class<T> type, String sortBy, String defaultSortField, String direction, int page, int pageSize) {
+        if (!"riskScore".equals(sortBy)) {
+            return mongoTemplate.find(Query.query(filter).with(PageRequest.of(page, pageSize,
+                    adminSort(defaultSortField, direction))), type);
+        }
+        boolean ascending = "ASC".equalsIgnoreCase(direction);
+        String scoreField = "sortRiskScore";
+        var aggregation = Aggregation.newAggregation(type,
+                Aggregation.match(filter),
+                Aggregation.addFields().addFieldWithValue(scoreField, ConditionalOperators.ifNull("risk.score")
+                        .then(ascending ? Integer.MAX_VALUE : Integer.MIN_VALUE)).build(),
+                Aggregation.sort(adminSort(scoreField, direction)),
+                Aggregation.skip((long) page * pageSize),
+                Aggregation.limit(pageSize));
+        return mongoTemplate.aggregate(aggregation, type).getMappedResults();
     }
 
 }

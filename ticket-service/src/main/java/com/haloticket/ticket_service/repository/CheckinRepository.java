@@ -73,4 +73,22 @@ public interface CheckinRepository extends JpaRepository<Checkin, String> {
             + "AND t.status = com.haloticket.ticket_service.enums.TicketStatus.USED "
             + "ORDER BY c.checkedInAt ASC")
     List<Checkin> findValidAttendanceForEvent(@Param("eventId") String eventId);
+
+    /** Đếm số vé đã check-in hợp lệ duy nhất gom theo sự kiện, suất diễn và loại vé. */
+    @Query("SELECT c.eventId, COALESCE(c.showtimeId, COALESCE(t.showtimeId, tt.showtimeId)), tt.id, COUNT(DISTINCT t.id) "
+            + "FROM Checkin c JOIN c.ticket t JOIN t.ticketType tt "
+            + "WHERE c.status = com.haloticket.ticket_service.enums.CheckInStatus.VALID "
+            + "AND t.status = com.haloticket.ticket_service.enums.TicketStatus.USED "
+            + "GROUP BY c.eventId, COALESCE(c.showtimeId, COALESCE(t.showtimeId, tt.showtimeId)), tt.id")
+    List<Object[]> countValidCheckinsGroupedByEventShowtimeAndType();
+
+    /** Các lượt check-in hợp lệ phát sinh trong khoảng thời gian [from, to) dùng cho biểu đồ theo thời gian. */
+    @Query("SELECT c.eventId, COALESCE(c.showtimeId, COALESCE(t.showtimeId, tt.showtimeId)), t.id, tt.id, tt.name, c.checkedInAt, c.staffAssignmentId "
+            + "FROM Checkin c JOIN c.ticket t JOIN t.ticketType tt "
+            + "WHERE c.status = com.haloticket.ticket_service.enums.CheckInStatus.VALID "
+            + "AND t.status = com.haloticket.ticket_service.enums.TicketStatus.USED "
+            + "AND c.checkedInAt >= :from AND c.checkedInAt < :to "
+            + "ORDER BY c.checkedInAt ASC")
+    List<Object[]> findValidCheckinEventsInRange(@Param("from") java.time.LocalDateTime from,
+                                                 @Param("to") java.time.LocalDateTime to);
 }

@@ -8,6 +8,9 @@ import org.springframework.stereotype.Component;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @Component
 @RequiredArgsConstructor
@@ -28,7 +31,7 @@ public class RecipientDirectory {
         } catch (FeignException.NotFound exception) {
             return identifier;
         } catch (FeignException exception) {
-            // Legacy publishers may already have a canonical ID and need to keep working during a directory outage.
+            // Các nguồn phát cũ có thể đã mang sẵn ID chuẩn nên vẫn cần hoạt động khi danh bạ gặp sự cố.
             log.warn("Notification recipient resolution unavailable (HTTP {})", exception.status());
             return identifier;
         }
@@ -48,6 +51,15 @@ public class RecipientDirectory {
 
     public List<String> activeBuyerMatches(Instant cutoff, List<String> ids) {
         return ids.isEmpty() ? List.of() : users.matchActiveBuyerIds(scope.getInternalToken(), cutoff, ids);
+    }
+
+    /** Lấy bản đồ thông tin liên hệ (email, họ tên) theo mã người dùng cho lô gửi email. */
+    public Map<String, AnnouncementDirectoryClient.RecipientContact> recipientContacts(List<String> ids) {
+        if (ids == null || ids.isEmpty()) return Map.of();
+        return users.contacts(scope.getInternalToken(), ids).stream()
+                .filter(contact -> contact != null && contact.id() != null)
+                .collect(Collectors.toMap(AnnouncementDirectoryClient.RecipientContact::id, Function.identity(),
+                        (first, second) -> first));
     }
 
     public List<String> eventTeam(String eventId, Instant cutoff, String after, int limit) {

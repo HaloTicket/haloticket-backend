@@ -4,6 +4,7 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.haloticket.booking_service.client.EventServiceClient;
+import com.haloticket.booking_service.client.PaymentServiceClient;
 import com.haloticket.booking_service.config.BookingJwtRoleConverter;
 import com.haloticket.booking_service.config.InternalReportSecurityConfig;
 import com.haloticket.booking_service.exception.GlobalExceptionHandler;
@@ -55,6 +56,7 @@ class AdminBookingRepublishTest {
     @MockitoBean OutboxEventRepository outboxEventRepository;
     @MockitoBean SeatReservationRepository seatReservationRepository;
     @MockitoBean EventServiceClient eventServiceClient;
+    @MockitoBean PaymentServiceClient paymentServiceClient;
     @MockitoBean KafkaTemplate<String, String> kafkaTemplate;
     @MockitoBean JwtDecoder jwtDecoder;
 

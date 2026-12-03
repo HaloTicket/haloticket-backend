@@ -14,7 +14,7 @@ import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** Every e-mail template: whatever a person typed into a variable cannot become markup, unless the variable is declared HTML. */
+/** Mọi mẫu email: dữ liệu người dùng nhập vào biến không thể trở thành thẻ HTML, trừ biến được khai báo là HTML. */
 class EmailTemplateRendererTest {
 
     private static final String HOSTILE = "<script>alert(1)</script><img src=x onerror=alert(2)><a href=\"https://evil.example/p\">pay</a>'\"{{otp}}";
@@ -43,7 +43,7 @@ class EmailTemplateRendererTest {
                     .doesNotContain("<script>alert").doesNotContain("<img src=x").doesNotContain("href=\"https://evil.example")
                     .doesNotContain("onerror=alert(2)>").doesNotContain("{{");
             if (!asHtml.isEmpty()) assertThat(html).as(name + " keeps its declared HTML").contains("<b>declared</b>");
-            // the text is still there, as text
+            // văn bản gốc vẫn giữ nguyên dưới dạng chữ thuần túy
             assertThat(html).as(name).contains("&lt;script&gt;alert(1)&lt;/script&gt;".substring(0, 12));
         }
     }

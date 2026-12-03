@@ -7,6 +7,7 @@ import com.haloticket.event_service.event.model.EventStatus;
 import com.haloticket.event_service.event.model.TicketSyncStatus;
 import jakarta.persistence.*;
 import lombok.*;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -81,6 +82,9 @@ public class Event {
 
     @Column(name = "sale_end_time")
     private LocalDateTime saleEndTime;
+
+    @Column(name = "sales_authorized_at")
+    private Instant salesAuthorizedAt;
 
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "category_id")

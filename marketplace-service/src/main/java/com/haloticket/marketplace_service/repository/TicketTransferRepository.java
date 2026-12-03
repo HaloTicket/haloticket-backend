@@ -9,7 +9,15 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 
 /** Repository lượt chuyển nhượng vé (tặng, bán lại). */
-public interface TicketTransferRepository extends JpaRepository<TicketTransfer, String> {
+public interface TicketTransferRepository extends JpaRepository<TicketTransfer, String>,
+        org.springframework.data.jpa.repository.JpaSpecificationExecutor<TicketTransfer> {
+    @org.springframework.data.jpa.repository.Query("""
+            select count(distinct t.id) from TicketTransfer t left join t.members member
+            where t.type = com.haloticket.marketplace_service.enums.TransferType.GIFT
+              and t.status = com.haloticket.marketplace_service.enums.TransferStatus.COMPLETED
+              and (t.ticketId = :ticketId or member.ticketId = :ticketId)
+            """)
+    long countCompletedGiftsForTicket(@org.springframework.data.repository.query.Param("ticketId") String ticketId);
     /**
      * Lấy lượt chuyển nhượng theo mã saga kèm khóa ghi bi quan.
      *

@@ -12,6 +12,7 @@ import com.haloticket.event_service.event.repository.EventRepository;
 import com.haloticket.event_service.interaction.config.InteractionMongoTx;
 import com.haloticket.event_service.interaction.document.CommentDocument;
 import com.haloticket.event_service.interaction.document.InteractionReactionDocument;
+import com.haloticket.event_service.interaction.document.InteractionRisk;
 import com.haloticket.event_service.interaction.dto.InteractionDtos.*;
 import com.haloticket.event_service.interaction.exception.InteractionException;
 import com.haloticket.event_service.interaction.model.InteractionModel.CommentAuthorType;
@@ -32,9 +33,11 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.springframework.data.mongodb.core.aggregation.Aggregation;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
@@ -221,6 +224,7 @@ public class CommentService {
                 .replyToCommentId(replyToCommentId)
                 .replyToUserId(replyToUserId)
                 .content(content)
+                .risk(InteractionRisk.queued(false))
                 .status(CommentStatus.PUBLISHED)
                 .replyCount(0)
                 .pendingReportCount(0)
@@ -234,8 +238,8 @@ public class CommentService {
         CommentDocument saved = interactionMongoTx.execute(() -> {
             CommentDocument persisted = commentRepository.save(draft);
             if (finalRootDoc != null) {
-                finalRootDoc.setReplyCount(finalRootDoc.getReplyCount() + 1);
-                commentRepository.save(finalRootDoc);
+                mongoTemplate.updateFirst(Query.query(Criteria.where("_id").is(finalRootDoc.getId())),
+                        new Update().inc("replyCount", 1), CommentDocument.class);
                 if (targetType == CommentTargetType.BLOG_POST) {
                     notificationService.notifyBlogCommentReplied(blogPost, blogRevision, finalRootDoc, finalDirectParent, persisted);
                 } else {
@@ -280,6 +284,7 @@ public class CommentService {
                 .parentId(rootId)
                 .rootId(rootId)
                 .content(content)
+                .risk(InteractionRisk.queued(false))
                 .status(CommentStatus.PUBLISHED)
                 .replyCount(0)
                 .pendingReportCount(0)
@@ -290,8 +295,8 @@ public class CommentService {
 
         CommentDocument savedReply = interactionMongoTx.execute(() -> {
             CommentDocument persisted = commentRepository.save(draftReply);
-            rootDoc.setReplyCount(rootDoc.getReplyCount() + 1);
-            commentRepository.save(rootDoc);
+            mongoTemplate.updateFirst(Query.query(Criteria.where("_id").is(rootDoc.getId())),
+                    new Update().inc("replyCount", 1), CommentDocument.class);
             notificationService.notifyEventQuestionOrganizerReplied(event, rootDoc, persisted);
             return persisted;
         });
@@ -307,12 +312,13 @@ public class CommentService {
         if (!userId.equals(doc.getAuthorId())) {
             throw new InteractionException(HttpStatus.FORBIDDEN, "COMMENT_ACCESS_DENIED");
         }
-        doc.setContent(content);
-        doc.setVersion(doc.getVersion() + 1);
-        doc.setUpdatedAt(Instant.now());
-        // Không tự động công khai lại nếu đang bị Admin ẩn.
-        doc = commentRepository.save(doc);
-        return mapSingleComment(doc, List.of());
+        var updated = mongoTemplate.findAndModify(Query.query(Criteria.where("_id").is(commentId).and("authorId").is(userId)
+                        .and("status").ne(CommentStatus.DELETED)),
+                new Update().set("content", content).set("risk", InteractionRisk.queued(true))
+                        .inc("version", 1).set("updatedAt", Instant.now()),
+                FindAndModifyOptions.options().returnNew(true), CommentDocument.class);
+        if (updated == null) throw new InteractionException(HttpStatus.NOT_FOUND, "COMMENT_NOT_FOUND");
+        return mapSingleComment(updated, List.of());
     }
 
     public void deleteComment(String commentId, String userId) {
@@ -324,17 +330,15 @@ public class CommentService {
         if (doc.getStatus() == CommentStatus.DELETED) {
             return;
         }
-        boolean wasPublished = doc.getStatus() == CommentStatus.PUBLISHED;
-        doc.setStatus(CommentStatus.DELETED);
-        doc.setDeletedAt(Instant.now());
-        doc.setUpdatedAt(Instant.now());
-        commentRepository.save(doc);
-
-        if (wasPublished && doc.getParentId() != null && !doc.getParentId().isBlank()) {
-            commentRepository.findById(doc.getParentId()).ifPresent(parent -> {
-                parent.setReplyCount(Math.max(0, parent.getReplyCount() - 1));
-                commentRepository.save(parent);
-            });
+        Instant now = Instant.now();
+        var previous = mongoTemplate.findAndModify(Query.query(Criteria.where("_id").is(commentId).and("authorId").is(userId)
+                        .and("status").ne(CommentStatus.DELETED)),
+                Update.update("status", CommentStatus.DELETED).set("deletedAt", now).set("updatedAt", now),
+                CommentDocument.class);
+        if (previous != null && previous.getStatus() == CommentStatus.PUBLISHED
+                && previous.getParentId() != null && !previous.getParentId().isBlank()) {
+            mongoTemplate.updateFirst(Query.query(Criteria.where("_id").is(previous.getParentId()).and("replyCount").gt(0)),
+                    new Update().inc("replyCount", -1), CommentDocument.class);
         }
     }
 

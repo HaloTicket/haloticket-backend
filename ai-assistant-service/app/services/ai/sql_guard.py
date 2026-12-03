@@ -79,7 +79,7 @@ def parse_allowed(csv: str) -> frozenset:
 
 
 def validate_sql(raw_sql: str, allowed_relations: Iterable[str], schema: Optional[str] = None, max_rows: int = 500,
-                 scope: Optional[ScopeSpec] = None) -> GuardedSql:
+                 scope: Optional[ScopeSpec] = None, *, pretty: bool = False) -> GuardedSql:
     """Kiểm tra SQL do mô hình sinh và trả GuardedSql đã sinh lại; ném SqlGuardError khi bị từ chối (và ghi log kèm băm của câu truy vấn).
 
     Args:
@@ -88,6 +88,7 @@ def validate_sql(raw_sql: str, allowed_relations: Iterable[str], schema: Optiona
         schema: schema duy nhất được phép ghi kèm tên bảng.
         max_rows: LIMIT tối đa.
         scope: giới hạn theo sự kiện của người gọi (None nếu không giới hạn).
+        pretty: xuống dòng SQL đã kiểm tra cho trang phân tích quản trị.
     """
     allowed = frozenset(name.lower() for name in allowed_relations)
     schema = (schema or "").lower() or None
@@ -95,13 +96,14 @@ def validate_sql(raw_sql: str, allowed_relations: Iterable[str], schema: Optiona
         # người gọi bị giới hạn phạm vi không bao giờ được nhiều hơn danh sách cho phép đã cấu hình, và chỉ các relation mà phạm vi biết cách giới hạn
         allowed = allowed & (frozenset(scope.columns) | scope.public)
     try:
-        return _validate(raw_sql, allowed, schema, max_rows, scope)
+        return _validate(raw_sql, allowed, schema, max_rows, scope, pretty)
     except SqlGuardError as refusal:
         log.warning("SQL refused: code=%s sql=%s chars=%d", refusal.code, fingerprint(raw_sql), len(raw_sql or ""))
         raise
 
 
-def _validate(raw_sql: str, allowed: frozenset, schema: Optional[str], max_rows: int, scope: Optional[ScopeSpec] = None) -> GuardedSql:
+def _validate(raw_sql: str, allowed: frozenset, schema: Optional[str], max_rows: int,
+              scope: Optional[ScopeSpec] = None, pretty: bool = False) -> GuardedSql:
     """Thực hiện các bước kiểm tra: độ dài, chú thích và dấu chấm phẩy, đúng một câu SELECT, relation, hàm, phạm vi sự kiện rồi ép LIMIT."""
     sql = (raw_sql or "").strip()
     if not sql:
@@ -146,7 +148,10 @@ def _validate(raw_sql: str, allowed: frozenset, schema: Optional[str], max_rows:
     if scope is not None:
         _apply_scope(tree, scope)
     limit = _enforce_limit(tree, max_rows)
-    return GuardedSql(sql=tree.sql(dialect=_DIALECT), limit=limit)
+    output = tree.sql(dialect=_DIALECT, pretty=pretty)
+    if pretty and len(output) > MAX_SQL_CHARS:
+        output = tree.sql(dialect=_DIALECT)
+    return GuardedSql(sql=output, limit=limit)
 
 
 def _check_relations(tree: exp.Expression, allowed: frozenset, schema: Optional[str]) -> None:

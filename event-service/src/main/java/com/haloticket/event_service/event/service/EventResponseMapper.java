@@ -71,6 +71,8 @@ public class EventResponseMapper {
             return null;
 
         EventOrganizer org = resolveOrganizer(event);
+        var organizerScopeId = com.haloticket.event_service.organizer.authz.OrganizerAccessService.resolvePrimaryOrganizerId(event);
+        EventOrganizer operatingOrganizer = org != null && organizerScopeId != null && organizerScopeId.equals(org.getId()) ? org : null;
         OrganizerDto organizerDto = null;
         if (org != null) {
             organizerDto = OrganizerDto.builder()
@@ -223,6 +225,8 @@ public class EventResponseMapper {
                 .organizerApplicantId(event.getEventApprovalStatus() == com.haloticket.event_service.event.model.EventApprovalStatus.APPROVED
                         || event.getEventApprovalStatus() == com.haloticket.event_service.event.model.EventApprovalStatus.UPDATE_PENDING ? null : event.getCreatedBy())
                 .organizer(organizerDto)
+                .organizerSuspended(com.haloticket.event_service.organizer.service.OrganizerOperationalStatus.suspended(operatingOrganizer))
+                .organizerSalesPaused(com.haloticket.event_service.organizer.service.OrganizerOperationalStatus.salesPaused(event, operatingOrganizer))
                 .ticketsSync(ticketsUnavailable[0]
                         // không đọc được ticket-service: danh sách vé ở trên (nếu có) chỉ là bản chụp cục bộ, không phải dữ liệu đã lưu thật
                         ? TicketsSyncDto.builder().status("UNAVAILABLE").error("TICKET_SERVICE_UNAVAILABLE")

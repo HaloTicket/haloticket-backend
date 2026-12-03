@@ -391,6 +391,7 @@ def get_system_logs():
 
 
 # Phần thông minh cho quản trị: chấm điểm rủi ro, KPI, mục cần chú ý, tóm tắt, ghim, trợ lý (gắn sau cùng vì không cần gì ở trên)
-from app.api.endpoints import admin_intel  # noqa: E402
+from app.api.endpoints import admin_analytics, admin_intel  # noqa: E402
 
 router.include_router(admin_intel.router)
+router.include_router(admin_analytics.router)

@@ -47,10 +47,15 @@ public class DataInitializer implements InitializingBean {
         jobs.createIndex(new Document("actorId", 1).append("requestId", 1), new IndexOptions().unique(true));
         jobs.createIndex(new Document("status", 1).append("availableAt", 1));
         jobs.createIndex(new Document("status", 1).append("leaseUntil", 1));
+        jobs.createIndex(new Document("emailPending", 1).append("status", 1).append("availableAt", 1),
+                new IndexOptions().partialFilterExpression(new Document("emailPending", true)));
         jobs.createIndex(new Document("organizerEventId", 1).append("submittedAt", -1).append("_id", -1));
         jobs.createIndex(new Document("status", 1).append("submittedAt", -1).append("_id", -1));
-        mongo.getCollection("notification_announcement_recipients").createIndex(
+        var recipients = mongo.getCollection("notification_announcement_recipients");
+        recipients.createIndex(
                 new Document("announcementId", 1).append("snapshotId", 1).append("deliveredAt", 1).append("_id", 1));
+        recipients.createIndex(
+                new Document("announcementId", 1).append("snapshotId", 1).append("emailStatus", 1).append("_id", 1));
 
         seed("ntpl-ticket-confirmation-email", NotificationType.TICKET_CONFIRMATION, NotificationChannel.EMAIL,
                 "HaloTicket - Thanh to\u00e1n th\u00e0nh c\u00f4ng \u0111\u01a1n {{bookingCode}}",

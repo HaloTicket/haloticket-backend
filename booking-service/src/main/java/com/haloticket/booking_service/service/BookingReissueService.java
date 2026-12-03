@@ -18,8 +18,10 @@ import com.haloticket.booking_service.repository.SeatReservationRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Duration;
 import java.time.LocalDateTime;
@@ -54,6 +56,9 @@ public class BookingReissueService {
             return new Outcome(result, null);
         }
     }
+
+    public record IssuanceState(boolean paid, long expectedTickets, long issuedTickets, BookingStatus bookingStatus,
+                                LocalDateTime lastReissueAt, Integer reissueAttempts) {}
 
     private final BookingRepository bookings;
     private final SeatReservationRepository seatReservations;
@@ -95,6 +100,42 @@ public class BookingReissueService {
         if (issued != null && expected > 0 && issued >= expected) {
             return Outcome.of(Result.ALREADY_ISSUED);
         }
+        return enqueue(booking);
+    }
+
+    @Transactional(readOnly = true)
+    public IssuanceState verifyForAdmin(String bookingId) {
+        var booking = bookings.findById(bookingId).orElseThrow(BookingReissueService::notFound);
+        return verifiedState(booking);
+    }
+
+    @Transactional
+    public Outcome reissueForAdmin(String bookingId, long expected, long issued) {
+        var booking = bookings.findByIdForUpdate(bookingId).orElseThrow(BookingReissueService::notFound);
+        var state = verifiedState(booking);
+        if (!state.paid()) return Outcome.of(Result.NOT_PAID);
+        if (state.expectedTickets() > 0 && state.issuedTickets() >= state.expectedTickets()) return Outcome.of(Result.ALREADY_ISSUED);
+        if (expected <= issued || issued < 0 || expected != state.expectedTickets() || issued != state.issuedTickets()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "ISSUANCE_PREVIEW_CHANGED");
+        }
+        return enqueue(booking);
+    }
+
+    private IssuanceState verifiedState(Booking booking) {
+        boolean paid = booking.getStatus() == BookingStatus.PAID || booking.getStatus() == BookingStatus.CONFIRMED;
+        Long issued = issuedCount(booking.getId());
+        if (issued == null) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "ISSUED_COUNT_UNAVAILABLE");
+        }
+        return new IssuanceState(paid, expectedTickets(booking), issued, booking.getStatus(),
+                booking.getLastReissueAt(), booking.getReissueAttempts());
+    }
+
+    private static ResponseStatusException notFound() {
+        return new ResponseStatusException(HttpStatus.NOT_FOUND, "BOOKING_NOT_FOUND");
+    }
+
+    private Outcome enqueue(Booking booking) {
         LocalDateTime now = LocalDateTime.now();
         LocalDateTime last = booking.getLastReissueAt();
         if (last != null) {

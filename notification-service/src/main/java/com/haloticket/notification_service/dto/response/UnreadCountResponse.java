@@ -1,5 +1,5 @@
 package com.haloticket.notification_service.dto.response;
 
-/** Unread notification count response for an inbox channel. */
+/** Phản hồi số lượng thông báo chưa đọc của một kênh hộp thư. */
 public record UnreadCountResponse(long unreadCount) {
 }

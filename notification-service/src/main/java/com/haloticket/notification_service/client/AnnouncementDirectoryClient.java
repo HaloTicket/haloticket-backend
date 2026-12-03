@@ -34,5 +34,11 @@ public interface AnnouncementDirectoryClient {
     List<String> matchActiveBuyerIds(@RequestHeader(INTERNAL_TOKEN) String internalToken, @RequestParam Instant cutoff,
                                      @RequestBody List<String> ids);
 
+    /** Lấy danh sách email và họ tên của các người nhận theo lô. */
+    @PostMapping("/contacts")
+    List<RecipientContact> contacts(@RequestHeader(INTERNAL_TOKEN) String internalToken, @RequestBody List<String> ids);
+
     record Account(String id) {}
+
+    record RecipientContact(String id, String email, String fullName) {}
 }

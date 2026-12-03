@@ -2,6 +2,7 @@ package com.haloticket.notification_service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.haloticket.notification_service.client.RecipientDirectory;
+import com.haloticket.notification_service.client.AnnouncementDirectoryClient.RecipientContact;
 import com.haloticket.notification_service.client.TicketOwnerClient.Ownership;
 import com.haloticket.notification_service.client.AnnouncementScanClient;
 import com.haloticket.notification_service.client.EventAnnouncementScopeClient;
@@ -27,6 +28,7 @@ import com.haloticket.notification_service.enums.NotificationPriority;
 import com.haloticket.notification_service.enums.NotificationStatus;
 import com.haloticket.notification_service.event.BlogNotificationListener;
 import com.haloticket.notification_service.event.InteractionNotificationListener;
+import com.haloticket.notification_service.event.NotificationEmailSender;
 import com.haloticket.notification_service.event.NotificationEvent;
 import com.haloticket.notification_service.repository.AnnouncementStore;
 import com.haloticket.notification_service.repository.NotificationRepository;
@@ -60,8 +62,10 @@ import java.util.Date;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Future;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.*;
@@ -78,6 +82,7 @@ class NotificationMongoIntegrationTest {
     private AdminAnnouncementService announcements;
     private RecipientDirectory directory;
     private SimpMessagingTemplate stomp;
+    private NotificationEmailSender emailSender;
     private NotificationServiceImpl notifications;
     private AdminAnnouncementWorker worker;
 
@@ -95,8 +100,9 @@ class NotificationMongoIntegrationTest {
         announcements = new AdminAnnouncementService(jobs);
         directory = mock(RecipientDirectory.class);
         stomp = mock(SimpMessagingTemplate.class);
+        emailSender = mock(NotificationEmailSender.class);
         notifications = new NotificationServiceImpl(repository, templates, new ObjectMapper(), inbox, directory, stomp);
-        worker = new AdminAnnouncementWorker(jobs, directory, notifications, new OrganizerRecipients(directory));
+        worker = new AdminAnnouncementWorker(jobs, directory, notifications, new OrganizerRecipients(directory), emailSender);
     }
 
     @BeforeEach
@@ -104,7 +110,7 @@ class NotificationMongoIntegrationTest {
         mongo.remove(new Query(), Notification.class);
         mongo.remove(new Query(), AnnouncementRecipient.class);
         mongo.remove(new Query(), AdminAnnouncement.class);
-        reset(directory, stomp);
+        reset(directory, stomp, emailSender);
     }
 
     @AfterAll
@@ -220,6 +226,59 @@ class NotificationMongoIntegrationTest {
         assertThat(personal.getUserId()).isEqualTo("user-200");
         verify(stomp, never()).convertAndSend(eq("/topic/admin-notifications"), any(Object.class));
         assertThat(announcements.enqueue("admin-2", request).id()).isNotEqualTo(job.id());
+    }
+
+    @Test
+    void emailIsQueuedAfterInboxAndAnExpiredEmailLeaseResumesWithoutRepeatingRecordedSends() throws Exception {
+        var job = announcements.enqueue("admin-1", new AnnouncementRequest(UUID.randomUUID().toString(),
+                "Maintenance", "Delivery started", NotificationPriority.NORMAL, new Audience(Kind.ALL, null, null), true));
+        when(directory.activeAccounts(any(), eq(""), eq(200))).thenReturn(List.of("user-1", "user-2", "user-3"));
+        when(directory.recipientContacts(List.of("user-2", "user-3"))).thenReturn(Map.of(
+                "user-2", new RecipientContact("user-2", "user-2@example.test", "User 2")));
+
+        worker.runNext();
+        verifyNoInteractions(emailSender);
+        assertThat(announcements.get(job.id()).status()).isEqualTo(AdminAnnouncement.Status.PROCESSING);
+        assertThat(announcements.get(job.id()).deliveredCount()).isEqualTo(3);
+        assertThat(jobs.claim()).isNull();
+
+        var claimed = jobs.claimEmail();
+        assertThat(claimed).isNotNull();
+        assertThat(jobs.claimEmail()).isNull();
+        var recipients = jobs.pendingEmailRecipients(claimed, 50);
+        jobs.markEmailSent(recipients.getFirst());
+        mongo.updateFirst(id(job.id()), Update.update("leaseUntil", Instant.now().minusSeconds(1)), AdminAnnouncement.class);
+
+        var smtpStarted = new CountDownLatch(1);
+        var smtpRelease = new CountDownLatch(1);
+        doAnswer(call -> {
+            smtpStarted.countDown();
+            assertThat(smtpRelease.await(10, TimeUnit.SECONDS)).isTrue();
+            return null;
+        }).when(emailSender).sendAdminAnnouncement(eq("user-2@example.test"), anyString(), anyString(), anyString(), any());
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            var mail = executor.submit(worker::runNextEmail);
+            try {
+                assertThat(smtpStarted.await(10, TimeUnit.SECONDS)).isTrue();
+                assertThat(announcements.get(job.id()).status()).isEqualTo(AdminAnnouncement.Status.PROCESSING);
+
+                when(directory.activeAccount(eq("user-4"), any())).thenReturn("user-4");
+                var next = announcements.enqueue("admin-1", request(new Audience(Kind.USER, "user-4", null)));
+                worker.runNext();
+                assertThat(announcements.get(next.id()).status()).isEqualTo(AdminAnnouncement.Status.COMPLETED);
+            } finally {
+                smtpRelease.countDown();
+            }
+            mail.get(10, TimeUnit.SECONDS);
+        }
+
+        var result = announcements.get(job.id());
+        assertThat(result.status()).isEqualTo(AdminAnnouncement.Status.COMPLETED);
+        assertThat(result.emailDeliveredCount()).isEqualTo(2L);
+        assertThat(result.emailFailedCount()).isEqualTo(1L);
+        assertThat(repository.count()).isEqualTo(4);
+        verify(emailSender).sendAdminAnnouncement("user-2@example.test", "User 2", "Maintenance", "Delivery started", NotificationPriority.NORMAL);
+        verifyNoMoreInteractions(emailSender);
     }
 
     @Test
@@ -432,7 +491,7 @@ class NotificationMongoIntegrationTest {
         assertThat(repository.findByAggregatedEventIdsContaining("like-evt-7")).isPresent();
         verify(stomp, times(totalEvents)).convertAndSend(eq("/topic/user-notifications/u-author"), any(Object.class));
 
-        // 1. Replay after merge -> zero double-count, zero extra STOMP broadcast
+        // 1. Phát lại sau khi gộp -> không đếm trùng, không phát thêm STOMP
         reset(stomp);
         var replayMerged = notifications.publishAggregatedEvent(
                 "like-evt-5", "kc-author", "BLOG_COMMENT_LIKED:c-1", "BLOG_COMMENT_LIKED",
@@ -442,7 +501,7 @@ class NotificationMongoIntegrationTest {
         assertThat(replayMerged.getAggregatedCount()).isEqualTo(totalEvents);
         verifyNoInteractions(stomp);
 
-        // 2. Mark read, replay same event -> stays read, zero double-count
+        // 2. Đánh dấu đã đọc rồi phát lại cùng sự kiện -> giữ nguyên đã đọc, không đếm trùng
         assertThat(notifications.markAsRead(grouped.getId(), List.of("u-author")).getReadStatus()).isTrue();
         var replayAfterRead = notifications.publishAggregatedEvent(
                 "like-evt-9", "kc-author", "BLOG_COMMENT_LIKED:c-1", "BLOG_COMMENT_LIKED",
@@ -452,7 +511,7 @@ class NotificationMongoIntegrationTest {
         assertThat(replayAfterRead.getAggregatedCount()).isEqualTo(totalEvents);
         verifyNoInteractions(stomp);
 
-        // 3. New event after read -> updates same row & flips back to unread + broadcasts
+        // 3. Sự kiện mới sau khi đã đọc -> cập nhật cùng bản ghi, chuyển lại chưa đọc và phát STOMP
         var afterReadNew = notifications.publishAggregatedEvent(
                 "like-evt-20", "kc-author", "BLOG_COMMENT_LIKED:c-1", "BLOG_COMMENT_LIKED",
                 "org-1", "Halo Live", "Hậu trường", "Actor-New", Map.of(),
@@ -462,7 +521,7 @@ class NotificationMongoIntegrationTest {
         assertThat(afterReadNew.getReadStatus()).isFalse();
         verify(stomp, times(1)).convertAndSend(eq("/topic/user-notifications/u-author"), any(Object.class));
 
-        // 4. Soft-delete, replay existing eventId -> zero resurrection
+        // 4. Xóa mềm rồi phát lại eventId cũ -> không khôi phục bản ghi đã xóa
         reset(stomp);
         notifications.delete(grouped.getId(), List.of("u-author"));
         var replayAfterDelete = notifications.publishAggregatedEvent(
@@ -473,7 +532,7 @@ class NotificationMongoIntegrationTest {
         assertThat(notifications.getUserNotifications(List.of("u-author"))).isEmpty();
         verifyNoInteractions(stomp);
 
-        // 5. New event after soft-delete -> starts fresh row, old stays deleted
+        // 5. Sự kiện mới sau khi xóa mềm -> tạo bản ghi mới, bản ghi cũ vẫn giữ trạng thái xóa
         var freshAfterDelete = notifications.publishAggregatedEvent(
                 "like-evt-21", "kc-author", "BLOG_COMMENT_LIKED:c-1", "BLOG_COMMENT_LIKED",
                 "org-1", "Halo Live", "Hậu trường", "FreshActor", Map.of(),
@@ -484,7 +543,7 @@ class NotificationMongoIntegrationTest {
         assertThat(notifications.getUserNotifications(List.of("u-author"))).hasSize(1);
         verify(stomp, times(1)).convertAndSend(eq("/topic/user-notifications/u-author"), any(Object.class));
 
-        // 6. Window expiry (> 15 mins) -> closes expired slot and starts new row
+        // 6. Hết cửa sổ gộp (> 15 phút) -> đóng nhóm cũ và tạo bản ghi mới
         mongo.updateFirst(id(freshAfterDelete.getId()),
                 Update.update("windowStartAt", Instant.now().minus(16, ChronoUnit.MINUTES)), Notification.class);
         var afterExpiry = notifications.publishAggregatedEvent(
@@ -500,7 +559,7 @@ class NotificationMongoIntegrationTest {
     @Test
     void paginatedInboxSupportsLegacyDocsCategoriesStatusOrganizerAndLiteralSearch() {
         Instant now = Instant.now();
-        // Legacy docs without inboxCategory
+        // Bản ghi cũ chưa có trường inboxCategory
         repository.insert(Notification.builder().id("leg-event").userId("u-1").type("TICKETS_ISSUED")
                 .title("Vé [Concert] đã sẵn sàng").message("Đơn hàng #1").readStatus(null).createdAt(now.minusSeconds(50)).build());
         repository.insert(Notification.builder().id("leg-fin").userId("u-1").type("PAYOUT_APPROVED")
@@ -513,7 +572,7 @@ class NotificationMongoIntegrationTest {
                 .readStatus(false).createdAt(now.minusSeconds(20)).build());
         repository.insert(Notification.builder().id("leg-sys").userId("u-1").type(null)
                 .title("Bảo trì hệ thống").message("Thông báo").readStatus(true).createdAt(now.minusSeconds(10)).build());
-        // Deleted and staff items must not count in PUBLIC channel
+        // Mục đã xóa và mục nội bộ nhân sự không được tính vào kênh PUBLIC
         repository.insert(Notification.builder().id("deleted-item").userId("u-1").type("BLOG_APPROVED")
                 .readStatus(false).createdAt(now).deletedAt(now).build());
         repository.insert(Notification.builder().id("staff-item").userId("u-1").type("ORGANIZER_ANNOUNCEMENT")
@@ -523,7 +582,7 @@ class NotificationMongoIntegrationTest {
                 List.of("u-1"), InboxChannel.PUBLIC, "ALL", null, null, null, 0, 2);
         assertThat(fullPage.total()).isEqualTo(5);
         assertThat(fullPage.totalPages()).isEqualTo(3);
-        assertThat(fullPage.unreadCount()).isEqualTo(3); // leg-event (null), leg-blog (false), leg-inter (false)
+        assertThat(fullPage.unreadCount()).isEqualTo(3); // leg-event (null), leg-blog (false), leg-inter (false) — 3 mục chưa đọc
         assertThat(fullPage.items()).extracting(NotificationResponse -> NotificationResponse.getId())
                 .containsExactly("leg-sys", "leg-inter");
         assertThat(fullPage.countsByCategory()).containsEntry(InboxCategory.EVENT, 1L)
@@ -534,18 +593,18 @@ class NotificationMongoIntegrationTest {
 
         assertThat(notifications.getUnreadCount(List.of("u-1"), InboxChannel.PUBLIC).unreadCount()).isEqualTo(3);
 
-        // Filter by category=EVENT (legacy doc with inboxCategory==null)
+        // Lọc theo category=EVENT (gồm cả bản ghi cũ có inboxCategory == null)
         var eventPage = notifications.getUserNotificationsPage(
                 List.of("u-1"), InboxChannel.PUBLIC, "ALL", InboxCategory.EVENT, null, null, 0, 20);
         assertThat(eventPage.items()).extracting(n -> n.getId()).containsExactly("leg-event");
         assertThat(eventPage.items().getFirst().getInboxCategory()).isEqualTo(InboxCategory.EVENT);
 
-        // Filter by status=UNREAD + organizerId=org-1
+        // Lọc theo status=UNREAD + organizerId=org-1
         var orgUnread = notifications.getUserNotificationsPage(
                 List.of("u-1"), InboxChannel.PUBLIC, "UNREAD", null, "org-1", null, 0, 20);
         assertThat(orgUnread.items()).extracting(n -> n.getId()).containsExactly("leg-inter", "leg-blog");
 
-        // Literal regex search: "[Concert]" matches, ".*" does not match
+        // Tìm kiếm theo chuỗi nguyên văn: "[Concert]" khớp, còn ".*" không khớp
         var literalHit = notifications.getUserNotificationsPage(
                 List.of("u-1"), InboxChannel.PUBLIC, "ALL", null, null, "[Concert]", 0, 20);
         assertThat(literalHit.items()).extracting(n -> n.getId()).containsExactly("leg-event");
@@ -555,13 +614,42 @@ class NotificationMongoIntegrationTest {
     }
 
     @Test
+    void highRiskRedeliveryCreatesOneAdminNotificationPerRevision() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        BlogNotificationListener listener = new BlogNotificationListener(mapper, notifications);
+        when(directory.canonicalIdOrAlias("ADMIN")).thenReturn("ADMIN");
+        String first = """
+                {"eventId":"blog:RISK_HIGH:rev-1","eventType":"BLOG_RISK_HIGH","recipientUserId":"ADMIN",
+                "postId":"post-1","revisionId":"rev-1","versionNumber":1,"postTitle":"Bài viết cần kiểm duyệt",
+                "requestType":"NEW_POST","deepLink":"/admin/blog/moderation/rev-1"}
+                """;
+        String second = """
+                {"eventId":"blog:RISK_HIGH:rev-2","eventType":"BLOG_RISK_HIGH","recipientUserId":"ADMIN",
+                "postId":"post-1","revisionId":"rev-2","versionNumber":2,"postTitle":"Bài viết cần kiểm duyệt",
+                "requestType":"EDIT","deepLink":"/admin/blog/moderation/rev-2"}
+                """;
+
+        listener.onBlogNotification(new ConsumerRecord<>("blog", 0, 1L, "post-1", first));
+        listener.onBlogNotification(new ConsumerRecord<>("blog", 0, 2L, "post-1", second));
+        listener.onBlogNotification(new ConsumerRecord<>("blog", 0, 3L, "post-1", first));
+
+        var adminPage = notifications.getUserNotificationsPage(
+                List.of("admin-1", "ADMIN"), InboxChannel.PUBLIC, "ALL", InboxCategory.BLOG, null, null, 0, 20);
+        assertThat(adminPage.items()).extracting(n -> mapper.readTree(n.getVariablesJson()).path("deepLink").asText())
+                .containsExactlyInAnyOrder("/admin/blog/moderation/rev-1", "/admin/blog/moderation/rev-2");
+        assertThat(notifications.getUserNotifications(List.of("org-1", "customer-1"), InboxChannel.ALL)).isEmpty();
+        verify(stomp, times(2)).convertAndSend(eq("/topic/admin-notifications"), any(Object.class));
+        verifyNoMoreInteractions(stomp);
+    }
+
+    @Test
     void organizerOperationalItemsStayStaffScopedAndAdminsKeepIndependentReadUnreadDeleteState() throws Exception {
         ObjectMapper mapper = new ObjectMapper();
         BlogNotificationListener blogListener = new BlogNotificationListener(mapper, notifications);
         InteractionNotificationListener interactionListener = new InteractionNotificationListener(mapper, notifications);
         when(directory.canonicalIdOrAlias(anyString())).thenAnswer(inv -> inv.getArgument(0));
 
-        // 1. Organizer STAFF operational notifications (direct & aggregated)
+        // 1. Thông báo vận hành STAFF của Ban tổ chức (trực tiếp & gộp nhóm)
         blogListener.onBlogNotification(new ConsumerRecord<>("blog", 0, 1L, "p-1", """
                 {"eventId":"blog:APPROVED:rev-1","eventType":"BLOG_APPROVED","recipientUserId":"org-owner",
                 "postId":"p-1","revisionId":"rev-1","postTitle":"Bài viết sự kiện","organizerId":"org-1"}
@@ -582,7 +670,7 @@ class NotificationMongoIntegrationTest {
                 "commentId":"q-hidden","authorType":"ORGANIZER","reason":"Vi phạm"}
                 """));
 
-        // 2. Customer/follower PUBLIC notification for the same user (dual-role organizer + customer)
+        // 2. Thông báo PUBLIC cho khách/người theo dõi của cùng người dùng (kiêm vai trò BTC + khách)
         interactionListener.onInteractionNotification(new ConsumerRecord<>("interaction", 0, 5L, "follow-1", """
                 {"notificationEventId":"FOLLOWED_POST_PUBLISHED:follow-1","eventType":"FOLLOWED_POST_PUBLISHED",
                 "recipientUserId":"org-owner","organizerId":"org-2","organizerName":"Other Org",
@@ -622,7 +710,7 @@ class NotificationMongoIntegrationTest {
         verify(stomp, times(4)).convertAndSend(eq("/topic/staff-notifications/org-owner"), any(Object.class));
         verify(stomp, times(2)).convertAndSend(eq("/topic/user-notifications/org-owner"), any(Object.class));
 
-        // 3. Per-admin moderation notifications + legacy ADMIN fallback + independent read/unread/delete state
+        // 3. Thông báo kiểm duyệt riêng từng admin + dự phòng ADMIN cũ + trạng thái đọc/xóa độc lập
         blogListener.onBlogNotification(new ConsumerRecord<>("blog", 0, 7L, "sub-1", """
                 {"eventId":"blog:SUBMITTED:rev-9:admin-1","eventType":"BLOG_SUBMITTED","recipientUserId":"admin-1",
                 "postId":"p-9","revisionId":"rev-9","postTitle":"Bài chờ duyệt"}
@@ -648,7 +736,7 @@ class NotificationMongoIntegrationTest {
                 .filter(n -> "admin-1".equals(n.getUserId())).findFirst().orElseThrow().getId();
         String admin2ItemId = notifications.getUserNotifications(List.of("admin-2"), InboxChannel.PUBLIC).getFirst().getId();
 
-        // admin-1 marks read, unread, then deletes their personal moderation item -> admin-2 stays unread & intact
+        // admin-1 đánh dấu đã đọc, chưa đọc rồi xóa mục kiểm duyệt cá nhân -> admin-2 vẫn chưa đọc và còn nguyên
         assertThat(notifications.markAsRead(admin1ItemId, List.of("admin-1")).getReadStatus()).isTrue();
         assertThat(notifications.getUnreadCount(List.of("admin-1", "ADMIN"), InboxChannel.PUBLIC).unreadCount()).isEqualTo(1);
         assertThat(notifications.getUnreadCount(List.of("admin-2", "ADMIN"), InboxChannel.PUBLIC).unreadCount()).isEqualTo(2);

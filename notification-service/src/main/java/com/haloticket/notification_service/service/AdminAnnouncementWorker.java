@@ -1,8 +1,11 @@
 package com.haloticket.notification_service.service;
 
+import com.haloticket.notification_service.client.AnnouncementDirectoryClient.RecipientContact;
 import com.haloticket.notification_service.client.RecipientDirectory;
 import com.haloticket.notification_service.entity.AdminAnnouncement;
 import com.haloticket.notification_service.dto.request.AnnouncementRequest.Kind;
+import com.haloticket.notification_service.entity.AnnouncementRecipient;
+import com.haloticket.notification_service.event.NotificationEmailSender;
 import com.haloticket.notification_service.repository.AnnouncementStore;
 import com.haloticket.notification_service.service.impl.NotificationServiceImpl;
 import feign.FeignException;
@@ -28,6 +31,7 @@ public class AdminAnnouncementWorker {
     private final RecipientDirectory directory;
     private final NotificationServiceImpl notifications;
     private final OrganizerRecipients organizerRecipients;
+    private final NotificationEmailSender emailSender;
 
     @Scheduled(fixedDelayString = "${notification.announcements.poll-interval-ms:1000}")
     public void runNext() {
@@ -50,7 +54,7 @@ public class AdminAnnouncementWorker {
             if (job.getSnapshotId() == null) {
                 freezeRecipients(job);
             }
-            deliver(job);
+            deliverInbox(job);
         } catch (LeaseExpired ignored) {
             log.debug("Announcement lease expired for {}", job.getId());
         } catch (IneligibleAudience exception) {
@@ -65,6 +69,28 @@ public class AdminAnnouncementWorker {
                 store.retry(job);
             } else {
                 store.fail(job, "DELIVERY_RETRY_EXHAUSTED");
+            }
+        }
+    }
+
+    @Scheduled(fixedDelayString = "${notification.announcements.poll-interval-ms:1000}")
+    public void runNextEmail() {
+        var job = store.claimEmail();
+        if (job == null) return;
+        if (job.getAttempts() > MAX_ATTEMPTS) {
+            store.fail(job, "EMAIL_DELIVERY_RETRY_EXHAUSTED");
+            return;
+        }
+        try {
+            deliverEmails(job);
+        } catch (LeaseExpired ignored) {
+            log.debug("Announcement email lease expired for {}", job.getId());
+        } catch (RuntimeException exception) {
+            log.warn("Announcement {} email processing failed on attempt {}", job.getId(), job.getAttempts(), exception);
+            if (job.getAttempts() < MAX_ATTEMPTS) {
+                store.retry(job);
+            } else {
+                store.fail(job, "EMAIL_DELIVERY_RETRY_EXHAUSTED");
             }
         }
     }
@@ -117,19 +143,21 @@ public class AdminAnnouncementWorker {
     }
 
     private void sealSnapshot(AdminAnnouncement job, long count) {
-        // The token identifies a complete snapshot only after this compare-and-set succeeds.
+        // Token chỉ xác định snapshot hoàn chỉnh sau khi thao tác compare-and-set này thành công.
         requireLease(store.sealSnapshot(job, count));
         job.setSnapshotId(job.getLeaseToken());
         store.discardOldSnapshots(job);
     }
 
-    private void deliver(AdminAnnouncement job) {
+    private void deliverInbox(AdminAnnouncement job) {
         var payload = job.getPayload();
+        boolean sendEmail = job.getOrganizerEventId() == null && payload.emailEnabled();
         while (true) {
             requireLease(store.renew(job));
             var batch = store.pendingRecipients(job, job.getSnapshotId(), DELIVERY_BATCH_SIZE);
             if (batch.isEmpty()) {
-                store.complete(job);
+                if (sendEmail) store.queueEmail(job);
+                else store.complete(job);
                 return;
             }
             for (var recipient : batch) {
@@ -142,6 +170,42 @@ public class AdminAnnouncementWorker {
                 store.markDelivered(recipient);
             }
         }
+    }
+
+    private void deliverEmails(AdminAnnouncement job) {
+        while (true) {
+            requireLease(store.renew(job));
+            var batch = store.pendingEmailRecipients(job, DELIVERY_BATCH_SIZE);
+            if (batch.isEmpty()) {
+                store.complete(job);
+                return;
+            }
+            var contacts = directory.recipientContacts(batch.stream().map(AnnouncementRecipient::userId).toList());
+            for (var recipient : batch) {
+                requireLease(store.renew(job));
+                deliverAnnouncementEmail(job, recipient, contacts.get(recipient.userId()));
+            }
+        }
+    }
+
+    /** Gửi email thông báo cho một người nhận; lỗi gửi từng thư được ghi nhận riêng để không chặn cả đợt gửi. */
+    private void deliverAnnouncementEmail(AdminAnnouncement job, AnnouncementRecipient recipient, RecipientContact contact) {
+        if (contact == null || contact.email() == null || contact.email().isBlank()) {
+            log.warn("Missing recipient email for announcement {} user {}", job.getId(), recipient.userId());
+            store.markEmailFailed(recipient);
+            return;
+        }
+        try {
+            var payload = job.getPayload();
+            emailSender.sendAdminAnnouncement(contact.email(), contact.fullName(), payload.title(), payload.message(),
+                    payload.priority());
+        } catch (RuntimeException exception) {
+            log.warn("Admin announcement {} email delivery failed for user {} ({})",
+                    job.getId(), recipient.userId(), exception.getClass().getSimpleName());
+            store.markEmailFailed(recipient);
+            return;
+        }
+        store.markEmailSent(recipient);
     }
 
     private static void requireLease(boolean valid) {

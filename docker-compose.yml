@@ -265,6 +265,7 @@ services:
     environment:
       <<: *environment
       SERVER_PORT: "8888"
+      GATEWAY_ADMIN_ACCESS_USER_SERVICE_URL: http://user-service:8081
       KEYCLOAK_ISSUER_URI: ${KEYCLOAK_PUBLIC_URL:-http://localhost:9080}/realms/${KEYCLOAK_REALM:-haloticket-realm}
       KEYCLOAK_JWK_SET_URI: http://keycloak:8080/realms/${KEYCLOAK_REALM:-haloticket-realm}/protocol/openid-connect/certs
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:5173,http://localhost:3000,http://localhost:5174,https://haloticket-web.pages.dev}
@@ -288,6 +289,7 @@ services:
     environment:
       <<: [*environment, *event-scope]
       SERVER_PORT: "8081"
+      SPRING_PROFILES_ACTIVE: "${USER_SERVICE_SPRING_PROFILES_ACTIVE:-}"
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/user_db
       KEYCLOAK_ISSUER_URI: ${KEYCLOAK_PUBLIC_URL:-http://localhost:9080}/realms/${KEYCLOAK_REALM:-haloticket-realm}
       KEYCLOAK_JWK_SET_URI: http://keycloak:8080/realms/${KEYCLOAK_REALM:-haloticket-realm}/protocol/openid-connect/certs
@@ -571,7 +573,7 @@ services:
       - USER_SERVICE_URL=http://user-service:8081
       - AI_SCOPE_COLUMNS=${AI_SCOPE_COLUMNS:-v_events:event_id,v_event_showtimes:event_id,v_ticket_types:event_id,v_ticket_sales_daily:event_id,v_booking_summary_daily:event_id,v_event_views_daily:event_id,v_vouchers:event_id}
       - AI_SCOPE_PUBLIC_RELATIONS=${AI_SCOPE_PUBLIC_RELATIONS:-v_venues,v_event_categories}
-      - AI_SQL_ALLOWED_RELATIONS=${AI_SQL_ALLOWED_RELATIONS:-v_events,v_event_showtimes,v_ticket_types,v_ticket_sales_daily,v_booking_summary_daily,v_event_views_daily,v_vouchers,v_venues,v_event_categories,v_search_terms}
+      - AI_SQL_ALLOWED_RELATIONS=${AI_SQL_ALLOWED_RELATIONS:-v_events,v_event_showtimes,v_ticket_types,v_ticket_sales_daily,v_booking_summary_daily,v_event_views_daily,v_vouchers,v_venues,v_event_categories,v_search_terms,v_user_signups_daily,v_payment_attempts_daily,v_payout_requests_daily}
       - ALERT_SSL_DOMAINS=${ALERT_SSL_DOMAINS:-haloticket-web.pages.dev,haloticket.duckdns.org}
       # giới hạn số lần gọi mô hình, kiểm soát chi phí và giới hạn tốc độ (chỉ là số; mặc định ở bên dưới).
       - AI_LLM_DEADLINE_SECONDS=${AI_LLM_DEADLINE_SECONDS:-45}

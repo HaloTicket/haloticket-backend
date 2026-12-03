@@ -12,6 +12,9 @@ import org.springframework.stereotype.Component;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.regex.Pattern;
+
+import static com.haloticket.notification_service.authz.NotificationScopeGuard.SHARED_ADMIN;
 
 /**
  * Consumer Kafka nhận sự kiện thông báo kiểm duyệt Blog từ {@code event-service} (qua outbox) và lưu vào hạ tầng
@@ -21,6 +24,8 @@ import java.util.Map;
 @RequiredArgsConstructor
 @Slf4j
 public class BlogNotificationListener {
+
+    private static final Pattern MODERATION_REVISION_ID = Pattern.compile("[A-Za-z0-9_-]+");
 
     private final ObjectMapper objectMapper;
     private final NotificationService notificationService;
@@ -68,6 +73,17 @@ public class BlogNotificationListener {
                 message = (isEdit ? "Ban tổ chức đã gửi bản chỉnh sửa cho bài \"" : "Ban tổ chức đã gửi bài viết mới \"")
                         + safeTitle + "\" chờ kiểm duyệt.";
             }
+            case "BLOG_RISK_HIGH" -> {
+                // Hộp thư ADMIN dùng chung và topic STOMP tương ứng yêu cầu vai trò ROLE_ADMIN.
+                if (!SHARED_ADMIN.equals(recipientUserId) || eventId.isBlank()
+                        || !MODERATION_REVISION_ID.matcher(revisionId).matches()) {
+                    log.warn("Bỏ qua cảnh báo rủi ro Blog không hợp lệ tại offset {}", record.offset());
+                    return;
+                }
+                deepLink = "/admin/blog/moderation/" + revisionId;
+                title = "Bài viết Blog có rủi ro cao";
+                message = "Mở phiên bản đã chấm của bài \"" + safeTitle + "\" để kiểm tra.";
+            }
             case "BLOG_APPROVED" -> {
                 title = isEdit ? "Bản chỉnh sửa bài viết đã được duyệt" : "Bài viết Blog đã được duyệt và xuất bản";
                 StringBuilder sb = new StringBuilder(isEdit
@@ -82,6 +98,14 @@ public class BlogNotificationListener {
                         ? "Bản chỉnh sửa của bài \"" + safeTitle + "\" chưa được phê duyệt."
                         : "Bài viết \"" + safeTitle + "\" chưa được phê duyệt.");
                 if (!reason.isBlank()) sb.append(" Lý do: ").append(reason);
+                message = sb.toString();
+            }
+            case "BLOG_CHANGES_REQUESTED" -> {
+                title = isEdit ? "Bản chỉnh sửa bài viết cần chỉnh sửa thêm" : "Bài viết Blog cần chỉnh sửa";
+                StringBuilder sb = new StringBuilder(isEdit
+                        ? "Quản trị viên yêu cầu chỉnh sửa thêm cho bản cập nhật của bài \"" + safeTitle + "\"."
+                        : "Quản trị viên yêu cầu chỉnh sửa bài viết \"" + safeTitle + "\" trước khi duyệt.");
+                if (!reason.isBlank()) sb.append(" Yêu cầu: ").append(reason);
                 message = sb.toString();
             }
             case "BLOG_UNPUBLISHED" -> {
@@ -131,7 +155,7 @@ public class BlogNotificationListener {
 
     private static NotificationVisibility resolveVisibility(String eventType) {
         return switch (eventType) {
-            case "BLOG_APPROVED", "BLOG_REJECTED", "BLOG_UNPUBLISHED", "BLOG_RESTORED" -> NotificationVisibility.STAFF;
+            case "BLOG_APPROVED", "BLOG_REJECTED", "BLOG_CHANGES_REQUESTED", "BLOG_UNPUBLISHED", "BLOG_RESTORED" -> NotificationVisibility.STAFF;
             default -> NotificationVisibility.PUBLIC;
         };
     }

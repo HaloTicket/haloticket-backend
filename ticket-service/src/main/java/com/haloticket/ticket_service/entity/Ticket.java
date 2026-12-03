@@ -51,6 +51,9 @@ public class Ticket {
     @Column(name = "booking_id")
     private String bookingId;
 
+    @Column(name = "transfer_purchase_reference")
+    private String transferPurchaseReference;
+
     @Column(name = "issue_key", unique = true)
     private String issueKey;
 

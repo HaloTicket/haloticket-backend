@@ -3,6 +3,8 @@ package com.haloticket.event_service.blog.controller;
 import com.haloticket.event_service.blog.dto.BlogDtos.*;
 import com.haloticket.event_service.blog.model.BlogModel.PostStatus;
 import com.haloticket.event_service.blog.model.BlogModel.RevisionStatus;
+import com.haloticket.event_service.blog.model.BlogModel.RiskLevel;
+import com.haloticket.event_service.blog.model.BlogModel.RiskStatus;
 import com.haloticket.event_service.blog.service.*;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -27,6 +29,7 @@ public class AdminBlogController {
     private final BlogPostService posts;
     private final BlogManagementQueryService queries;
     private final BlogTaxonomyService taxonomy;
+    private final BlogRiskService risk;
 
     // ----- posts ---------------------------------------------------------------------------------------------------------
 
@@ -43,11 +46,14 @@ public class AdminBlogController {
                                                                     @RequestParam(required = false) String toDate,
                                                                     @RequestParam(required = false) String sort,
                                                                     @RequestParam(required = false) String direction,
+                                                                    @RequestParam(required = false) String riskLevel,
+                                                                    @RequestParam(required = false) String riskStatus,
                                                                     @RequestParam(defaultValue = "0") int page,
                                                                     @RequestParam(defaultValue = "20") int size) {
         callers.admin(authorization);
         var filter = new BlogManagementQueryService.Filter(q, enumOf(PostStatus.class, status), enumOf(RevisionStatus.class, revisionStatus),
-                categoryId, eventId, sort, direction, authorType(authorType), organizerId, dateOf(fromDate), dateOf(toDate));
+                categoryId, eventId, sort, direction, authorType(authorType), organizerId, dateOf(fromDate), dateOf(toDate),
+                enumOf(RiskLevel.class, riskLevel), enumOf(RiskStatus.class, riskStatus));
         return ResponseEntity.ok(ApiResponse.ok(queries.adminList(filter, Math.max(page, 0), clamp(size))));
     }
 
@@ -119,11 +125,15 @@ public class AdminBlogController {
                                                                          @RequestParam(required = false) BlogManagementQueryService.ModerationRequestType requestType,
                                                                          @RequestParam(required = false) String fromDate,
                                                                          @RequestParam(required = false) String toDate,
+                                                                         @RequestParam(required = false) String sort,
                                                                          @RequestParam(defaultValue = "asc") String direction,
+                                                                         @RequestParam(required = false) String riskLevel,
+                                                                         @RequestParam(required = false) String riskStatus,
                                                                          @RequestParam(defaultValue = "0") int page,
                                                                          @RequestParam(defaultValue = "20") int size) {
         callers.admin(authorization);
-        var filter = new BlogManagementQueryService.ModerationFilter(q, categoryId, requestType, direction, dateOf(fromDate), dateOf(toDate));
+        var filter = new BlogManagementQueryService.ModerationFilter(q, categoryId, requestType, sort, direction, dateOf(fromDate),
+                dateOf(toDate), enumOf(RiskLevel.class, riskLevel), enumOf(RiskStatus.class, riskStatus));
         return ResponseEntity.ok(ApiResponse.ok(queries.moderationQueue(filter, Math.max(page, 0), clamp(size))));
     }
 
@@ -132,6 +142,19 @@ public class AdminBlogController {
                                                                           @PathVariable String revisionId) {
         callers.admin(authorization);
         return ResponseEntity.ok(ApiResponse.ok(queries.moderationDetail(revisionId)));
+    }
+
+    @GetMapping("/moderation/{revisionId}/risk")
+    public ResponseEntity<ApiResponse<Map<String, Object>>> riskDetail(@RequestHeader("Authorization") String authorization,
+                                                                         @PathVariable String revisionId) {
+        callers.admin(authorization);
+        return ResponseEntity.ok(ApiResponse.ok(risk.detail(revisionId)));
+    }
+
+    @PostMapping("/moderation/{revisionId}/risk")
+    public ResponseEntity<ApiResponse<Map<String, Object>>> recheckRisk(@RequestHeader("Authorization") String authorization,
+                                                                          @PathVariable String revisionId) {
+        return ResponseEntity.accepted().body(new ApiResponse<>(202, "ACCEPTED", risk.recheck(revisionId, callers.admin(authorization))));
     }
 
     @PostMapping("/moderation/{revisionId}/approve")

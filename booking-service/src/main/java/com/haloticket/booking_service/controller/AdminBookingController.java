@@ -3,6 +3,7 @@ package com.haloticket.booking_service.controller;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.haloticket.booking_service.client.EventServiceClient;
+import com.haloticket.booking_service.client.PaymentServiceClient;
 import com.haloticket.booking_service.dto.response.EventResponse;
 import com.haloticket.booking_service.dto.response.EventShowtimeDto;
 import com.haloticket.booking_service.entity.Booking;
@@ -15,13 +16,20 @@ import com.haloticket.booking_service.repository.OutboxEventRepository;
 import com.haloticket.booking_service.repository.SeatReservationRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
 
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.*;
 
 /**
@@ -38,6 +46,7 @@ public class AdminBookingController {
     private final SeatReservationRepository seatReservationRepository;
     private final OutboxEventRepository outboxEventRepository;
     private final EventServiceClient eventServiceClient;
+    private final PaymentServiceClient paymentServiceClient;
     private final KafkaTemplate<String, String> kafkaTemplate;
     private final ObjectMapper objectMapper;
 
@@ -166,4 +175,104 @@ public class AdminBookingController {
         payloadMap.put("items", itemsList);
         return payloadMap;
     }
+
+    private static final int REPORT_LIMIT = 100_000;
+    private static final ZoneId REPORT_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
+
+    /**
+     * Liệt kê đơn hàng theo thời gian đặt đơn trong khoảng [from, to) cho báo cáo quản trị,
+     * kèm tổng số vé và phương thức thanh toán tra cứu hàng loạt từ payment-service.
+     */
+    @GetMapping("/report-orders")
+    @PreAuthorize("hasRole('ADMIN')")
+    public ResponseEntity<List<AdminOrderReportRow>> reportOrders(
+            @RequestParam Instant from,
+            @RequestParam Instant to) {
+        if (!from.isBefore(to) || Duration.between(from, to).compareTo(Duration.ofDays(732)) > 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Khoảng thời gian báo cáo không hợp lệ; tối đa 732 ngày.");
+        }
+        LocalDateTime localFrom = LocalDateTime.ofInstant(from, REPORT_ZONE);
+        LocalDateTime localTo = LocalDateTime.ofInstant(to, REPORT_ZONE);
+        List<Booking> bookings = bookingRepository.findAllForAdminReport(localFrom, localTo, PageRequest.of(0, REPORT_LIMIT + 1));
+        if (bookings.size() > REPORT_LIMIT) {
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
+                    "Dữ liệu đơn hàng vượt quá giới hạn 100000 kết quả. Vui lòng thu hẹp khoảng thời gian.");
+        }
+        Map<String, String> paymentMethods = new HashMap<>();
+        List<String> ids = bookings.stream().map(Booking::getId).filter(Objects::nonNull).toList();
+        for (int start = 0; start < ids.size(); start += 5_000) {
+            List<String> chunk = ids.subList(start, Math.min(start + 5_000, ids.size()));
+            try {
+                Map<String, String> resolved = paymentServiceClient.getPaymentMethodsByBookingIds(chunk);
+                if (resolved != null) paymentMethods.putAll(resolved);
+            } catch (Exception e) {
+                log.warn("Could not resolve payment methods for admin order report chunk: {}", e.getMessage());
+            }
+        }
+        List<AdminOrderReportRow> rows = bookings.stream().map(b -> {
+            List<AdminOrderItemRow> items = b.getItems() == null ? List.of() : b.getItems().stream()
+                    .map(i -> new AdminOrderItemRow(i.getTicketTypeId(),
+                            i.getQuantity() == null ? 0 : i.getQuantity(),
+                            i.getUnitPrice() == null ? 0.0 : i.getUnitPrice()))
+                    .toList();
+            long tickets = items.stream().mapToLong(AdminOrderItemRow::quantity).sum();
+            Instant createdAt = b.getCreatedAt() == null ? null : b.getCreatedAt().atZone(REPORT_ZONE).toInstant();
+            Instant updatedAt = b.getUpdatedAt() == null ? null : b.getUpdatedAt().atZone(REPORT_ZONE).toInstant();
+            return new AdminOrderReportRow(
+                    b.getId(),
+                    b.getBookingCode(),
+                    b.getEventId(),
+                    b.getShowtimeId(),
+                    b.getCustomerName(),
+                    b.getCustomerEmail(),
+                    b.getStatus() == null ? null : b.getStatus().name(),
+                    b.getTotalAmount() == null ? 0.0 : b.getTotalAmount(),
+                    tickets,
+                    paymentMethods.get(b.getId()),
+                    createdAt,
+                    updatedAt,
+                    items);
+        }).toList();
+        return ResponseEntity.ok(rows);
+    }
+
+    /**
+     * Liệt kê các dòng vé bán thành công (PAID, CONFIRMED, REFUNDED) theo thời điểm cập nhật/thanh toán trong [from, to).
+     */
+    @GetMapping("/report-paid-items")
+    @PreAuthorize("hasRole('ADMIN')")
+    public ResponseEntity<List<PaidItemReportRow>> reportPaidItems(
+            @RequestParam Instant from,
+            @RequestParam Instant to) {
+        if (!from.isBefore(to) || Duration.between(from, to).compareTo(Duration.ofDays(732)) > 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Khoảng thời gian báo cáo không hợp lệ; tối đa 732 ngày.");
+        }
+        LocalDateTime localFrom = LocalDateTime.ofInstant(from, REPORT_ZONE);
+        LocalDateTime localTo = LocalDateTime.ofInstant(to, REPORT_ZONE);
+        List<BookingStatus> paidStatuses = List.of(BookingStatus.PAID, BookingStatus.CONFIRMED, BookingStatus.REFUNDED);
+        List<BookingRepository.PaidItemFact> facts = bookingRepository.findPaidItemsInRange(
+                localFrom, localTo, paidStatuses, PageRequest.of(0, REPORT_LIMIT + 1));
+        if (facts.size() > REPORT_LIMIT) {
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
+                    "Dữ liệu vé bán vượt quá giới hạn 100000 kết quả. Vui lòng thu hẹp khoảng thời gian.");
+        }
+        List<PaidItemReportRow> rows = facts.stream()
+                .map(f -> new PaidItemReportRow(
+                        f.getBookingId(),
+                        f.getEventId(),
+                        f.getTicketTypeId(),
+                        f.getQuantity() == null ? 0 : f.getQuantity(),
+                        f.getUnitPrice() == null ? 0.0 : f.getUnitPrice(),
+                        f.getPaidAt() == null ? null : f.getPaidAt().atZone(REPORT_ZONE).toInstant()))
+                .toList();
+        return ResponseEntity.ok(rows);
+    }
+
+    public record AdminOrderItemRow(String ticketTypeId, int quantity, double unitPrice) {}
+    public record AdminOrderReportRow(String bookingId, String bookingCode, String eventId, String showtimeId,
+                                      String customerName, String customerEmail, String status, double totalAmount,
+                                      long tickets, String paymentMethod, Instant createdAt, Instant updatedAt,
+                                      List<AdminOrderItemRow> items) {}
+    public record PaidItemReportRow(String bookingId, String eventId, String ticketTypeId,
+                                    int quantity, double unitPrice, Instant paidAt) {}
 }

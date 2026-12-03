@@ -91,4 +91,23 @@ class AuthControllerTest {
         verify(authService).refresh(new com.haloticket.user_service.service.AuthRequests.Refresh(
                 "old-refresh", "user-service"));
     }
+
+    @Test
+    void loginPassesOptionalOtpAndRejectsMalformedOtp() throws Exception {
+        when(authService.login(new com.haloticket.user_service.service.AuthRequests.Login(
+                "admin@haloticket.vn", "HaloAdmin@2026", "123456")))
+                .thenReturn(new com.haloticket.user_service.service.AuthResponses.Login("access-token", "refresh-token", "id-token", 1800));
+
+        mockMvc.perform(post("/api/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"admin@haloticket.vn\",\"password\":\"HaloAdmin@2026\",\"otp\":\"123456\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.accessToken").value("access-token"));
+
+        mockMvc.perform(post("/api/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"admin@haloticket.vn\",\"password\":\"HaloAdmin@2026\",\"otp\":\"abc\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_OTP"));
+    }
 }

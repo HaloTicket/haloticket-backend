@@ -85,6 +85,13 @@ public class TicketListingService {
                     ticket.ticketTypeName(), ticket.section(), ticket.row(), ticket.seat(), ticket.ticketTypeId(), ticket.showtimeId());
         }
 
+        String platformViolation = policyGate.resalePlatformViolation(policy);
+        if (platformViolation != null) {
+            return new TicketServiceClient.ResaleEligibilityResponse(
+                    ticket.ticketId(), ticket.eventId(), false, platformViolation, ticket.originalPrice(),
+                    null, null, policy.version(), policy.closesAt(), policy.termsVersion(),
+                    ticket.ticketTypeName(), ticket.section(), ticket.row(), ticket.seat(), ticket.ticketTypeId(), ticket.showtimeId());
+        }
         BigDecimal originalPrice = ticket.originalPrice() == null ? BigDecimal.ZERO : ticket.originalPrice();
         BigDecimal minPrice = originalPrice.multiply(policy.minPricePercent())
                 .divide(BigDecimal.valueOf(100), 0, java.math.RoundingMode.CEILING);
@@ -120,7 +127,7 @@ public class TicketListingService {
         String hash = hash(request);
         Optional<MarketplaceSaga> existing = sagaRepository.findByIdempotencyKey(idempotencyKey);
         if (existing.isPresent()) {
-            if (!existing.get().getRequestHash().equals(hash)) throw new ResponseStatusException(HttpStatus.CONFLICT, "Idempotency-Key was reused with a different request");
+            requireSameRequest(existing.get(), actorId, "RESALE_LISTING", hash);
             return toResponse(existing.get());
         }
 
@@ -151,6 +158,8 @@ public class TicketListingService {
         var resalePolicy = eventServiceClient.getResalePolicy(authorization, eligibility.eventId());
         if (resalePolicy == null || !Objects.equals(resalePolicy.version(), eligibility.policyVersion()))
             throw new ResponseStatusException(HttpStatus.CONFLICT, "POLICY_CHANGED");
+        String platformViolation = policyGate.resalePlatformViolation(resalePolicy);
+        if (platformViolation != null) throw new ResponseStatusException(HttpStatus.CONFLICT, platformViolation);
         BigDecimal minPrice = eligibility.minPrice();
         BigDecimal maxPrice = eligibility.maxPrice();
         Instant now = Instant.now();
@@ -351,10 +360,13 @@ public class TicketListingService {
         if (listing.getSellerId().equals(buyerId)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "BUYER_IS_SELLER");
         }
-        List<String> remaining = listing.remainingMembers().stream().map(TicketMemberSnapshot::getTicketId).toList();
+        List<TicketMemberSnapshot> remainingMembers = listing.remainingMembers();
+        List<String> remaining = remainingMembers.stream().map(TicketMemberSnapshot::getTicketId).toList();
         List<String> selected = requestedIds == null ? remaining : selectedIds(null, requestedIds);
         if (!remaining.containsAll(selected) || (!Boolean.TRUE.equals(listing.getAllowRetail()) && selected.size() != remaining.size()))
             throw new ResponseStatusException(HttpStatus.CONFLICT, "TICKET_SELECTION_NOT_AVAILABLE");
+        policyGate.requireNewResalePurchaseAllowed(listing,
+                remainingMembers.stream().filter(member -> selected.contains(member.getTicketId())).toList());
 
         Instant reservationExpiresAt = now.plusSeconds(10 * 60);
         listing.setStatus(ListingStatus.RESERVED);
@@ -759,7 +771,7 @@ public class TicketListingService {
         String hash = hash(request);
         Optional<MarketplaceSaga> existing = sagaRepository.findByIdempotencyKey(idempotencyKey);
         if (existing.isPresent()) {
-            if (!existing.get().getRequestHash().equals(hash)) throw new ResponseStatusException(HttpStatus.CONFLICT, "Idempotency-Key was reused with a different request");
+            requireSameRequest(existing.get(), actorId, "GIFT_TRANSFER", hash);
             return toResponse(existing.get());
         }
         String recipientEmail = request.recipientEmail().trim().toLowerCase(java.util.Locale.ROOT);
@@ -791,6 +803,7 @@ public class TicketListingService {
         if (giftPolicy == null || !giftPolicy.enabled() || giftPolicy.opensAt() != null && giftPolicy.opensAt().isAfter(now)
                 || giftPolicy.closesAt() != null && !giftPolicy.closesAt().isAfter(now))
             throw new ResponseStatusException(HttpStatus.CONFLICT, "GIFT_DISABLED");
+        policyGate.requireNewGiftAllowed(giftPolicy.requireEkyc(), giftPolicy.maxGiftCount());
         for (var item : eligibleTickets) {
             if ("SELECTED".equals(giftPolicy.ticketTypeScope()) && (giftPolicy.allowedTicketTypeIds() == null || !giftPolicy.allowedTicketTypeIds().contains(item.ticketTypeId())))
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "TICKET_NOT_ELIGIBLE");
@@ -846,12 +859,15 @@ public class TicketListingService {
     public SagaResponse acceptGift(String actorId, String authorization, String sagaId, String token) {
         MarketplaceSaga saga = sagaRepository.findByIdForUpdate(sagaId).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
         TicketTransfer transfer = transferRepository.findBySagaIdForUpdate(sagaId).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
-        if (!isInvitationTokenValid(transfer, token)) {
+        if (!actorId.equals(transfer.getToUserId()) || !isInvitationTokenValid(transfer, token)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "GIFT_INVITATION_INVALID");
         }
+        if ((saga.getState() == SagaState.WAITING_TRANSFER && transfer.getStatus() == TransferStatus.PENDING)
+                || (saga.getState() == SagaState.COMPLETED && transfer.getStatus() == TransferStatus.COMPLETED)) {
+            return toResponse(saga);
+        }
         if (saga.getState() != SagaState.WAITING_RECIPIENT || transfer.getStatus() != TransferStatus.PENDING
-                || transfer.getInvitationExpiresAt() == null || !transfer.getInvitationExpiresAt().isAfter(Instant.now())
-                || !actorId.equals(transfer.getToUserId())) {
+                || transfer.getInvitationExpiresAt() == null || !transfer.getInvitationExpiresAt().isAfter(Instant.now())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "GIFT_INVITATION_INVALID");
         }
         policyGate.requireGiftEnabled(transfer.getEventId());
@@ -859,6 +875,7 @@ public class TicketListingService {
         if (currentUser == null || !transfer.getRecipientEmail().equalsIgnoreCase(currentUser.email())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "GIFT_INVITATION_INVALID");
         }
+        policyGate.applyCurrentGiftLimits(transfer);
         if (transfer.isRequireEkyc()) {
             UserServiceClient.ResaleSellerEligibility verified;
             try { verified = userServiceClient.getResaleEligibility(authorization); }
@@ -1286,4 +1303,10 @@ public class TicketListingService {
      * @return chuỗi hex của giá trị băm
      */
     private String hashToken(String token) { try { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(token.getBytes(StandardCharsets.UTF_8))); } catch (Exception exception) { throw new IllegalStateException(exception); } }
+
+    private static void requireSameRequest(MarketplaceSaga saga, String actorId, String type, String hash) {
+        if (!actorId.equals(saga.getActorId()) || !type.equals(saga.getType()) || !hash.equals(saga.getRequestHash())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Idempotency-Key was reused with a different request");
+        }
+    }
 }

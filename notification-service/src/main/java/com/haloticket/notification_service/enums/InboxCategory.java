@@ -1,6 +1,6 @@
 package com.haloticket.notification_service.enums;
 
-/** High-level inbox categories exposed to the unified notification center. */
+/** Các nhóm danh mục hộp thư cấp cao dùng cho trung tâm thông báo hợp nhất. */
 public enum InboxCategory {
     SYSTEM,
     EVENT,

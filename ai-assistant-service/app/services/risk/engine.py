@@ -44,7 +44,7 @@ def level_for(score: int) -> str:
     return "LOW"
 
 
-def validate_ai_flags(raw_flags, texts: dict) -> list:
+def validate_ai_flags(raw_flags, texts: dict, *, allowed_codes=AI_FLAG_POINTS) -> list:
     """Chỉ giữ các cờ đúng định dạng và có trích dẫn là chuỗi con nguyên văn của một trong các văn bản sự kiện (tối đa 10 cờ, mỗi mã một cờ)."""
     kept, seen = [], set()
     if not isinstance(raw_flags, list):
@@ -55,7 +55,7 @@ def validate_ai_flags(raw_flags, texts: dict) -> list:
         code = flag.get("code")
         quote = flag.get("quote")
         confidence = str(flag.get("confidence", "")).upper()
-        if code not in AI_FLAG_POINTS or confidence not in CONFIDENCE_FACTOR or not isinstance(quote, str):
+        if not isinstance(code, str) or code not in allowed_codes or confidence not in CONFIDENCE_FACTOR or not isinstance(quote, str):
             continue
         quote = quote.strip()
         if not 3 <= len(quote) <= 200 or code in seen:
@@ -79,12 +79,12 @@ def _overlaps(a: dict, b: dict) -> bool:
         return False
 
 
-def drop_flags_already_scored(valid_flags: list, rule_findings: list) -> tuple:
+def drop_flags_already_scored(valid_flags: list, rule_findings: list, *, equivalents=AI_RULE_EQUIVALENT) -> tuple:
     """Trả (kept, dropped_count). Một cờ bị bỏ khi trích dẫn của nó chồng lên bằng chứng của luật phủ cùng loại vi phạm:
     luật đã chấm điểm những từ đó, tính lại sẽ làm điểm bị thổi phồng."""
     kept, dropped = [], 0
     for flag in valid_flags:
-        covered = AI_RULE_EQUIVALENT.get(flag["code"], ())
+        covered = equivalents.get(flag["code"], ())
         duplicate = any(f.get("code") in covered and f.get("weight", 0) > 0 and any(_overlaps(flag["evidence"], e) for e in f.get("evidence", []))
                         for f in rule_findings)
         if duplicate:
@@ -135,18 +135,18 @@ def policy_floor(findings: list) -> tuple:
     return level, because
 
 
-def ai_findings(valid_flags: list) -> list:
+def ai_findings(valid_flags: list, *, flag_points=AI_FLAG_POINTS, flag_messages=AI_FLAG_MESSAGES) -> list:
     """Đổi các cờ hợp lệ của mô hình thành phát hiện có điểm = điểm gốc x hệ số tin cậy, trong ngân sách settings.risk_ai_max_points."""
     findings = []
     budget = settings.risk_ai_max_points
     for flag in valid_flags:
-        points = min(budget, round(AI_FLAG_POINTS[flag["code"]] * CONFIDENCE_FACTOR[flag["confidence"]]))
+        points = min(budget, round(flag_points[flag["code"]] * CONFIDENCE_FACTOR[flag["confidence"]]))
         if points <= 0:
             continue
         budget -= points
         findings.append({
             "layer": "AI", "code": flag["code"], "severity": "HIGH" if points >= 15 else "MEDIUM", "weight": points,
-            "message": AI_FLAG_MESSAGES[flag["code"]], "evidence": [flag["evidence"]], "confidence": flag["confidence"],
+            "message": flag_messages[flag["code"]], "evidence": [flag["evidence"]], "confidence": flag["confidence"],
             # cờ đã kiểm tra là tín hiệu vi phạm: tối thiểu MEDIUM. HIGH chỉ cho cờ tường minh (độ tin cậy cao, hàng cấm nói vòng)
             # đã qua lần đọc thứ hai; mọi cờ khác đứng riêng vẫn ở MEDIUM, như trần 30 điểm
             "min_level": "HIGH" if flag.get("verified") and flag["confidence"] == "HIGH" and flag["code"] == "VEILED_PROHIBITED" else "MEDIUM",
@@ -155,7 +155,9 @@ def ai_findings(valid_flags: list) -> list:
 
 
 def combine(rule_findings: Optional[list], signal_results: list, ai_state: str, ai_flags: list,
-            ruleset_version: Optional[str], ai_meta: Optional[dict] = None) -> dict:
+            ruleset_version: Optional[str], ai_meta: Optional[dict] = None, *,
+            flag_points=AI_FLAG_POINTS, flag_messages=AI_FLAG_MESSAGES,
+            flag_equivalents=None) -> dict:
     """Tổng hợp điểm và lý do. rule_findings None = lớp A không khả dụng. signal_results: [{name, status, finding?}]. ai_state: ran|failed|skipped.
     Điểm = tổng trọng số (có trần cho tín hiệu ban tổ chức, bỏ cờ AI trùng luật), nâng lên sàn của chính sách rồi kẹp trong 0..100."""
     findings = list(rule_findings or [])
@@ -172,8 +174,11 @@ def combine(rule_findings: Optional[list], signal_results: list, ai_state: str, 
     base = sum(f["weight"] for f in findings)
     overlap_dropped = 0
     if ai_state == "ran":
-        ai_flags, overlap_dropped = drop_flags_already_scored(ai_flags, rule_findings or [])
-    ai_items = ai_findings(ai_flags) if ai_state == "ran" else []
+        if flag_equivalents is None:
+            ai_flags, overlap_dropped = drop_flags_already_scored(ai_flags, rule_findings or [])
+        else:
+            ai_flags, overlap_dropped = drop_flags_already_scored(ai_flags, findings, equivalents=flag_equivalents)
+    ai_items = ai_findings(ai_flags, flag_points=flag_points, flag_messages=flag_messages) if ai_state == "ran" else []
     findings.extend(ai_items)
     score = base + sum(f["weight"] for f in ai_items)
     if any(f.get("severity") == "BLOCK" for f in findings if f["layer"] == "RULE"):

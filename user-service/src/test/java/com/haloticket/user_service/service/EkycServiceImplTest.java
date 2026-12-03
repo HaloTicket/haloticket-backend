@@ -43,12 +43,15 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class EkycServiceImplTest {
 
     private static final Instant NOW = Instant.parse("2026-09-10T10:00:00Z");
+    private static final String DOCUMENT_NUMBER = "079123456789";
+    private static final String FINGERPRINT_SECRET = "test-secret-at-least-16-bytes";
 
     @Mock UserRepository userRepository;
     @Mock EkycAttemptRepository attemptRepository;
@@ -60,15 +63,7 @@ class EkycServiceImplTest {
 
     @BeforeEach
     void setUp() {
-        service = new EkycServiceImpl(
-                userRepository,
-                attemptRepository,
-                profileRepository,
-                vnptClient,
-                new EkycDecisionPolicy(),
-                new IdentityFingerprint("test-secret-at-least-16-bytes"),
-                Clock.fixed(NOW, ZoneOffset.UTC)
-        );
+        service = createService(new IdentityFingerprint(FINGERPRINT_SECRET));
         user = User.builder()
                 .id("user-1")
                 .keycloakId("kc-1")
@@ -76,6 +71,11 @@ class EkycServiceImplTest {
                 .status(UserStatus.ACTIVE)
                 .roles(new HashSet<>(Set.of(Role.CUSTOMER)))
                 .build();
+    }
+
+    private EkycService createService(IdentityFingerprint fingerprint) {
+        return new EkycServiceImpl(userRepository, attemptRepository, profileRepository, vnptClient,
+                new EkycDecisionPolicy(), fingerprint, Clock.fixed(NOW, ZoneOffset.UTC));
     }
 
     @Test
@@ -152,6 +152,75 @@ class EkycServiceImplTest {
         assertThat(profile.getValue().getDocumentNumber()).isNotEqualTo("079123456789");
         assertThat(profile.getValue().getDocumentNumber()).startsWith("******");
         assertThat(profile.getValue().getApprovedAt()).isNotNull();
+    }
+
+    @Test
+    void rejectsDocumentAlreadyLinkedToAnotherAccountByDefault() {
+        mockValidAttempt(user, "attempt-1");
+        var fingerprint = new IdentityFingerprint(FINGERPRINT_SECRET);
+        when(profileRepository.existsByDocumentNumberHashAndUserIdNot(fingerprint.create(DOCUMENT_NUMBER), "user-1"))
+                .thenReturn(true);
+
+        EkycStatusResponse result = verifyDocument(service, "kc-1", "attempt-1");
+
+        assertThat(result.status()).isEqualTo(EkycVerificationStatus.REJECTED);
+        assertThat(result.reasonCode()).isEqualTo("DUPLICATE_IDENTITY");
+        verify(profileRepository, never()).save(any());
+    }
+
+    @Test
+    void localTestModeApprovesSameDocumentForTwoAccountsWithDistinctFingerprints() {
+        User secondUser = User.builder().id("user-2").keycloakId("kc-2").status(UserStatus.ACTIVE).build();
+        mockValidAttempt(user, "attempt-1");
+        mockValidAttempt(secondUser, "attempt-2");
+        when(profileRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        var localService = createService(new IdentityFingerprint(FINGERPRINT_SECRET, true));
+
+        assertThat(verifyDocument(localService, "kc-1", "attempt-1").status()).isEqualTo(EkycVerificationStatus.APPROVED);
+        assertThat(verifyDocument(localService, "kc-2", "attempt-2").status()).isEqualTo(EkycVerificationStatus.APPROVED);
+
+        ArgumentCaptor<EkycProfile> profiles = ArgumentCaptor.forClass(EkycProfile.class);
+        verify(profileRepository, times(2)).save(profiles.capture());
+        assertThat(profiles.getAllValues())
+                .extracting(EkycProfile::getDocumentNumberHash)
+                .doesNotHaveDuplicates()
+                .allSatisfy(hash -> assertThat(hash).startsWith("local:").hasSize(64));
+
+        EkycProfile localProfile = profiles.getAllValues().getFirst();
+        when(userRepository.findByKeycloakId("kc-1")).thenReturn(Optional.of(user));
+        when(profileRepository.findByUserId("user-1")).thenReturn(Optional.of(localProfile));
+        assertThat(service.getStatus("kc-1").status()).isEqualTo(EkycVerificationStatus.REQUIRES_UPDATE);
+        assertThat(service.getOrganizerEligibility("kc-1").eligible()).isFalse();
+        assertThat(localService.getOrganizerEligibility("kc-1").eligible()).isTrue();
+        when(attemptRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        assertThat(service.startSession("kc-1", true, "2026.1", "production-recheck").status())
+                .isEqualTo(EkycAttemptStatus.CREATED);
+    }
+
+    @Test
+    void localTestModeDoesNotAcceptFailedFaceVerification() {
+        mockValidAttempt(user, "attempt-1");
+        when(vnptClient.verify(any(), any(), any())).thenReturn(new VnptEkycClient.VerificationResult(
+                "vnpt-failed", EkycDocumentType.ID_CARD, DOCUMENT_NUMBER, "NGUYEN VAN A",
+                true, true, true, false, 0.01, LocalDate.of(2036, 1, 1)
+        ));
+
+        var localService = createService(new IdentityFingerprint(FINGERPRINT_SECRET, true));
+        EkycStatusResponse result = verifyDocument(localService, "kc-1", "attempt-1");
+        assertThat(result.status()).isEqualTo(EkycVerificationStatus.REJECTED);
+        assertThat(result.reasonCode()).isEqualTo("FACE_MATCH_FAILED");
+        verify(profileRepository, never()).save(any());
+    }
+
+    @Test
+    void localTestModeAllowsRetryAfterOldDuplicateRejection() {
+        when(userRepository.findByKeycloakId("kc-1")).thenReturn(Optional.of(user));
+        when(attemptRepository.findFirstByUserIdOrderByCreatedAtDesc("user-1")).thenReturn(Optional.of(
+                EkycAttempt.builder().status(EkycAttemptStatus.FAILED).failureReason("DUPLICATE_IDENTITY").build()));
+
+        var localService = createService(new IdentityFingerprint(FINGERPRINT_SECRET, true));
+        assertThat(service.getStatus("kc-1").reasonCode()).isEqualTo("DUPLICATE_IDENTITY");
+        assertThat(localService.getStatus("kc-1").status()).isEqualTo(EkycVerificationStatus.NOT_STARTED);
     }
 
     @Test
@@ -232,5 +301,20 @@ class EkycServiceImplTest {
             ImageIO.write(new BufferedImage(100, 100, BufferedImage.TYPE_INT_RGB), "jpg", bytes);
             return new MockMultipartFile(name, name + ".jpg", "image/jpeg", bytes.toByteArray());
         } catch (IOException ex) { throw new RuntimeException(ex); }
+    }
+
+    private void mockValidAttempt(User account, String id) {
+        EkycAttempt attempt = EkycAttempt.builder().id(id).user(account).status(EkycAttemptStatus.CREATED)
+                .expiresAt(NOW.plusSeconds(60)).build();
+        when(userRepository.findForEkycUpdateByKeycloakId(account.getKeycloakId())).thenReturn(Optional.of(account));
+        when(attemptRepository.findById(id)).thenReturn(Optional.of(attempt));
+        when(vnptClient.verify(any(), any(), any())).thenReturn(new VnptEkycClient.VerificationResult(
+                "vnpt-123", EkycDocumentType.ID_CARD, DOCUMENT_NUMBER, "NGUYEN VAN A",
+                true, true, true, true, 0.97, LocalDate.of(2036, 1, 1)
+        ));
+    }
+
+    private EkycStatusResponse verifyDocument(EkycService target, String keycloakId, String attemptId) {
+        return target.verify(keycloakId, attemptId, file("front"), file("back"), file("face"));
     }
 }

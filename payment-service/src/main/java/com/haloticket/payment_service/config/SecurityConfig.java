@@ -91,7 +91,7 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                         .requestMatchers("/actuator/**", "/health").permitAll()
-                        .requestMatchers("/api/payments/admin/report-payments").hasRole("ADMIN")
+                        .requestMatchers("/api/payments/admin/**").hasRole("ADMIN")
                         .requestMatchers("/api/payouts/admin/policy/**", "/api/payouts/admin/policy")
                         .hasAnyRole("ADMIN", "FINANCE_ADMIN", "FINANCE_CONFIG", "SUPER_ADMIN")
                         .requestMatchers("/api/payouts/admin/**").hasRole("ADMIN")

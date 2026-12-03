@@ -20,12 +20,14 @@ import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @WebMvcTest(PayoutController.class)
@@ -62,6 +64,32 @@ class PayoutSecurityTest {
                 .andExpect(status().isForbidden());
         mvc.perform(get("/api/payouts/admin/pending").header("Authorization", "Bearer admin-token"))
                 .andExpect(status().isOk());
+    }
+
+    @Test
+    void namesAreResolvedOnlyForAuthorizedAdminReads() throws Exception {
+        mvc.perform(get("/api/payouts/admin/all").header("Authorization", "Bearer user-token"))
+                .andExpect(status().isForbidden());
+        mvc.perform(get("/api/payouts/admin/payout-1").header("Authorization", "Bearer user-token"))
+                .andExpect(status().isForbidden());
+        mvc.perform(post("/api/payouts/admin/payout-1/approve").header("Authorization", "Bearer user-token"))
+                .andExpect(status().isForbidden());
+        mvc.perform(get("/api/payouts/admin/all").header("Authorization", "Bearer admin-token"))
+                .andExpect(status().isOk());
+        verify(payoutService).getAllAdminPayouts("Bearer admin-token");
+    }
+
+    @Test
+    void recordsTransferOffsetsInThePaymentServiceTimeZone() throws Exception {
+        mvc.perform(post("/api/payouts/admin/payout-1/complete")
+                        .header("Authorization", "Bearer admin-token")
+                        .contentType("application/json")
+                        .content("""
+                                {"reference":"transfer-1","transferredAt":"2026-11-10T13:13:19Z"}
+                                """))
+                .andExpect(status().isOk());
+        verify(payoutService).completeDisbursement("payout-1", "transfer-1",
+                LocalDateTime.parse("2026-11-10T20:13:19"), null);
     }
 
     @Test

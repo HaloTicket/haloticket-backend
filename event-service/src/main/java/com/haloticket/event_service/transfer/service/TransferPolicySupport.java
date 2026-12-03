@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.haloticket.event_service.shared.client.TicketServiceClient;
 import com.haloticket.event_service.event.entity.Event;
+import com.haloticket.event_service.transfer.dto.PlatformTransferPolicyResponse;
 import com.haloticket.event_service.transfer.entity.TransferPolicyAudit;
 import com.haloticket.event_service.transfer.entity.TransferPolicyOutboxEvent;
 import com.haloticket.event_service.event.repository.EventRepository;
@@ -20,6 +21,7 @@ import java.util.*;
 /** Các thao tác dùng chung cho chính sách tặng và bán lại vé: kiểm tra hợp lệ, khóa phiên bản lạc quan và ghi nhật ký kiểm toán kèm outbox. */
 @Service @RequiredArgsConstructor
 public class TransferPolicySupport {
+    static final String PLATFORM_SCOPE = "PLATFORM";
     private static final ZoneId EVENT_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
     private final EventRepository events;
     private final TicketServiceClient tickets;
@@ -82,13 +84,37 @@ public class TransferPolicySupport {
     public void record(String eventId, String feature, String actor, Object before, Object after, long version) {
         Instant now = Instant.now();
         String messageId = UUID.randomUUID().toString();
-        String afterJson = json(after);
-        audits.save(TransferPolicyAudit.builder().eventId(eventId).feature(feature).actor(actor).version(version)
-                .beforeJson(before == null ? null : json(before)).afterJson(afterJson).changedAt(now).build());
+        audit(eventId, feature, actor, before, after, version);
+        enqueue(eventId, messageId, now, Map.of("messageId", messageId, "eventId", eventId, "feature", feature,
+                "version", version, "rules", after, "changedAt", now));
+    }
+
+    public void publishPlatformResaleChange(PlatformTransferPolicyResponse before, PlatformTransferPolicyResponse after,
+                                            Set<String> previousAffected, Set<String> affected) {
+        String messageId = UUID.randomUUID().toString();
+        Map<String, Object> payload = new HashMap<>(resaleRules(after));
+        payload.put("messageId", messageId);
+        payload.put("version", after.version());
+        payload.put("affectedResaleEventIds", affected);
+        payload.put("previous", resaleRules(before));
+        payload.put("previousAffectedResaleEventIds", previousAffected);
+        enqueue(PLATFORM_SCOPE, messageId, Instant.now(), payload);
+    }
+
+    private static Map<String, Object> resaleRules(PlatformTransferPolicyResponse policy) {
+        return Map.of("resaleEnabled", policy.resaleEnabled(), "minResalePercent", policy.minResalePercent(),
+                "maxResalePercent", policy.maxResalePercent(), "maxServiceFeePercent", policy.maxServiceFeePercent());
+    }
+
+    private void enqueue(String eventId, String messageId, Instant now, Map<String, Object> payload) {
         outbox.save(TransferPolicyOutboxEvent.builder().id(messageId).eventId(eventId).status("PENDING")
                 .retryCount(0).nextAttemptAt(now).createdAt(now)
-                .payload(json(Map.of("messageId", messageId, "eventId", eventId, "feature", feature,
-                        "version", version, "rules", after, "changedAt", now))).build());
+                .payload(json(payload)).build());
+    }
+
+    public void audit(String eventId, String feature, String actor, Object before, Object after, long version) {
+        audits.save(TransferPolicyAudit.builder().eventId(eventId).feature(feature).actor(actor).version(version)
+                .beforeJson(before == null ? null : json(before)).afterJson(json(after)).changedAt(Instant.now()).build());
     }
 
     /** Chuyển đối tượng sang chuỗi JSON. */

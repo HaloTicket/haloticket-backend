@@ -13,7 +13,7 @@ from app.models.event_vector import EventVector
 from app.api.endpoints import customer
 from app.api.endpoints import organizer
 from app.api.endpoints import admin
-from app.api.endpoints import notification_scan
+from app.api.endpoints import blog_content_scan, interaction_content_scan, notification_scan
 
 log = logging.getLogger("ai.main")
 
@@ -106,3 +106,5 @@ app.include_router(
 )
 
 app.include_router(notification_scan.router)
+app.include_router(blog_content_scan.router)
+app.include_router(interaction_content_scan.router)

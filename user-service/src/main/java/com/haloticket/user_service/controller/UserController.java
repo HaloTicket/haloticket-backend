@@ -33,7 +33,7 @@ public class UserController {
     /** Thông tin công khai của người dùng: id Keycloak và họ tên. */
     public record PublicUser(String userId, String fullName) {}
     /** Yêu cầu đổi mật khẩu gồm mật khẩu hiện tại và mật khẩu mới. */
-    public record ChangePasswordRequest(String currentPassword, String newPassword) {}
+    public record ChangePasswordRequest(String currentPassword, String newPassword, String otp) {}
 
     /**
      * Tìm người nhận quà theo email; chỉ chấp nhận tài khoản đang {@code ACTIVE}.
@@ -96,7 +96,7 @@ public class UserController {
     @PutMapping("/me/password")
     public ResponseEntity<Void> changePassword(@AuthenticationPrincipal Jwt jwt,
                                                @RequestBody ChangePasswordRequest request) {
-        userService.changePassword(jwt, request.currentPassword(), request.newPassword());
+        userService.changePassword(jwt, request.currentPassword(), request.newPassword(), request.otp());
         return ResponseEntity.ok().build();
     }
 }
