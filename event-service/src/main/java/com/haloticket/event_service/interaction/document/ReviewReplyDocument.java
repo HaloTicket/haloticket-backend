@@ -14,7 +14,7 @@ import java.time.Instant;
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class ReviewReplyDocument {
+public class ReviewReplyDocument implements RiskSubject {
 
     @Id
     private String id;
@@ -23,6 +23,7 @@ public class ReviewReplyDocument {
     private String organizerId;
     private String authorId;
     private String content;
+    private InteractionRisk risk;
     private ReplyStatus status;
     private long pendingReportCount;
     private long version;

@@ -17,7 +17,7 @@ import com.haloticket.event_service.blog.model.BlogModel.RiskLevel;
 import com.haloticket.event_service.blog.model.BlogModel.RiskStatus;
 import com.haloticket.event_service.blog.repository.*;
 import com.haloticket.event_service.blog.service.BlogAssembler.Loaded;
-import com.haloticket.event_service.blog.service.BlogRiskScanClient.ScanFailure;
+import com.haloticket.event_service.shared.risk.RiskScanClient.ScanFailure;
 import com.haloticket.event_service.event.entity.Event;
 import com.haloticket.event_service.event.entity.EventOrganizer;
 import com.haloticket.event_service.event.repository.EventRepository;
@@ -34,7 +34,7 @@ import java.time.LocalDateTime;
 import java.util.*;
 import java.util.stream.Collectors;
 
-import static com.haloticket.event_service.blog.service.BlogRiskScanClient.JSON;
+import static com.haloticket.event_service.shared.risk.RiskScanClient.JSON;
 
 @Service
 @RequiredArgsConstructor

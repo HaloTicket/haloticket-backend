@@ -8,6 +8,8 @@ import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.index.Index;
 import org.springframework.data.mongodb.core.index.IndexOperations;
+import org.springframework.data.mongodb.core.index.PartialIndexFilter;
+import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.stereotype.Component;
 
 /** Tạo toàn bộ indexes MongoDB cho Interaction Module khi khởi động. */
@@ -91,6 +93,15 @@ public class InteractionMongoIndexInitializer implements InitializingBean {
         outbox.createIndex(new Index().on("status", Sort.Direction.ASC).on("nextAttemptAt", Sort.Direction.ASC)
                 .named("idx_interaction_outbox_due"));
 
+        for (String collection : new String[] {"reviews", "comments", "review_replies"}) {
+            var scans = mongo.indexOps(collection);
+            scans.createIndex(new Index().on("risk.status", Sort.Direction.ASC).on("risk.dueAt", Sort.Direction.ASC)
+                    .named("idx_interaction_risk_due")
+                    .partial(PartialIndexFilter.of(Criteria.where("risk.dueAt").exists(true))));
+            scans.createIndex(new Index().on("risk.alertStatus", Sort.Direction.ASC).on("risk.assessedAt", Sort.Direction.DESC)
+                    .named("idx_interaction_risk_alerts")
+                    .partial(PartialIndexFilter.of(Criteria.where("risk.alertStatus").exists(true))));
+        }
         log.debug("Ensured MongoDB indexes for Interaction Module.");
     }
 }

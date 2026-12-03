@@ -82,6 +82,7 @@ public class EkycServiceImpl implements EkycService {
         User user = requireUserForUpdate(keycloakId);
         if (profileRepository.findByUserId(user.getId())
                 .filter(profile -> profile.getStatus() == EkycVerificationStatus.APPROVED)
+                .filter(profile -> identityFingerprint.accepts(profile.getDocumentNumberHash()))
                 .isPresent()) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "EKYC_ALREADY_VERIFIED");
         }
@@ -130,11 +131,7 @@ public class EkycServiceImpl implements EkycService {
                 .map(user -> profileRepository.findByUserId(user.getId())
                         .map(profile -> toStatus(profile, null))
                         .orElseGet(() -> attemptRepository.findFirstByUserIdOrderByCreatedAtDesc(user.getId())
-                                .map(attempt -> new EkycStatusResponse(
-                                        attempt.getStatus() == EkycAttemptStatus.MANUAL_REVIEW ? EkycVerificationStatus.PENDING
-                                                : attempt.getStatus() == EkycAttemptStatus.FAILED ? EkycVerificationStatus.REJECTED
-                                                : EkycVerificationStatus.NOT_STARTED,
-                                        null, null, null, null, attempt.getFailureReason()))
+                                .map(this::toAttemptStatus)
                                 .orElse(new EkycStatusResponse(EkycVerificationStatus.NOT_STARTED, null, null, null, null, "EKYC_NOT_STARTED"))))
                 .orElse(new EkycStatusResponse(EkycVerificationStatus.NOT_STARTED, null, null, null, null, "EKYC_NOT_STARTED"));
     }
@@ -226,7 +223,7 @@ public class EkycServiceImpl implements EkycService {
             return new EkycStatusResponse(EkycVerificationStatus.REJECTED, null, null, null, null, "DOCUMENT_EXPIRED");
         }
 
-        String fingerprint = identityFingerprint.create(result.documentNumber());
+        String fingerprint = identityFingerprint.createForAccount(result.documentNumber(), user.getId());
         EkycProfile profile = profileRepository.findByUserId(user.getId()).orElseGet(EkycProfile::new);
         if (profileRepository.existsByDocumentNumberHashAndUserIdNot(fingerprint, user.getId())) {
             attempt.setStatus(EkycAttemptStatus.FAILED);
@@ -320,6 +317,7 @@ public class EkycServiceImpl implements EkycService {
                 && profile.getAcceptedAttempt() != null && profile.getAcceptedAttempt().getStatus() == EkycAttemptStatus.PASSED
                 && profile.getIdentityVersion() != null && profile.getIdentityVersion() > 0
                 && profile.getDocumentNumberHash() != null && profile.getApprovedAt() != null
+                && identityFingerprint.accepts(profile.getDocumentNumberHash())
                 && profile.getDocumentExpiresOn() != null && !profile.getDocumentExpiresOn().isBefore(LocalDate.now(clock));
     }
 
@@ -355,6 +353,18 @@ public class EkycServiceImpl implements EkycService {
     /** Đổi lần thử sang phản hồi phiên. */
     private EkycSessionResponse toSession(EkycAttempt attempt) {
         return new EkycSessionResponse(attempt.getId(), attempt.getStatus(), attempt.getExpiresAt());
+    }
+
+    private EkycStatusResponse toAttemptStatus(EkycAttempt attempt) {
+        if (identityFingerprint.isLocalTestEnabled() && "DUPLICATE_IDENTITY".equals(attempt.getFailureReason())) {
+            return new EkycStatusResponse(EkycVerificationStatus.NOT_STARTED, null, null, null, null, "EKYC_NOT_STARTED");
+        }
+        EkycVerificationStatus status = switch (attempt.getStatus()) {
+            case MANUAL_REVIEW -> EkycVerificationStatus.PENDING;
+            case FAILED -> EkycVerificationStatus.REJECTED;
+            default -> EkycVerificationStatus.NOT_STARTED;
+        };
+        return new EkycStatusResponse(status, null, null, null, null, attempt.getFailureReason());
     }
 
     /** Đổi hồ sơ sang phản hồi trạng thái; hồ sơ đã duyệt nhưng không còn hợp lệ được báo là {@code REQUIRES_UPDATE}, địa chỉ thiếu thì lấy địa chỉ thuế. */

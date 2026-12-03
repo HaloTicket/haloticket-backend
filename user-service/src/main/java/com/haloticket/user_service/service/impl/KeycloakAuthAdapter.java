@@ -396,8 +396,10 @@ public class KeycloakAuthAdapter implements KeycloakAuthPort {
         }
     }
 
-    private AuthResponses.Login login(String email, String password, String otp) {
+    @Override
+    public AuthResponses.Login login(String email, String password, String otp) {
         String tokenUrl = properties.authServerUrl() + "/realms/" + properties.realm() + "/protocol/openid-connect/token";
+        String normalizedOtp = otp == null || otp.isBlank() ? null : otp.trim();
 
         MultiValueMap<String, String> formData = new LinkedMultiValueMap<>();
         formData.add("grant_type", "password");
@@ -405,7 +407,7 @@ public class KeycloakAuthAdapter implements KeycloakAuthPort {
         formData.add("client_secret", properties.clientSecret());
         formData.add("username", email);
         formData.add("password", password);
-        if (otp != null) formData.add("otp", otp);
+        if (normalizedOtp != null) formData.add("otp", normalizedOtp);
 
         try {
             TokenResponse tokenResponse = restClient.post()
@@ -427,11 +429,28 @@ public class KeycloakAuthAdapter implements KeycloakAuthPort {
             );
         } catch (HttpClientErrorException ex) {
             if (ex.getStatusCode().value() == 400 || ex.getStatusCode().value() == 401) {
+                if (normalizedOtp == null && hasOtpConfigured(email)) {
+                    throw new AuthException("OTP_REQUIRED", "Authenticator verification code is required", 401);
+                }
                 throw new AuthException("INVALID_CREDENTIALS", "Invalid email or password", 401);
             }
             throw new AuthException("KEYCLOAK_ERROR", "Login failed: " + ex.getMessage(), ex.getStatusCode().value());
         } catch (ResourceAccessException | HttpServerErrorException ex) {
             throw new AuthException("KEYCLOAK_UNAVAILABLE", "Identity provider is unavailable", 503);
+        }
+    }
+
+    /** Kiểm tra tài khoản theo email có bật xác thực 2 bước (OTP) trên Keycloak hay không; lỗi tra cứu trả về {@code false}. */
+    private boolean hasOtpConfigured(String email) {
+        if (email == null || email.isBlank()) return false;
+        try {
+            String adminToken = obtainAdminToken();
+            String userId = lookupUserIdByEmail(adminToken, email.trim().toLowerCase());
+            if (userId == null) return false;
+            return accountList(userId, "credentials", new ParameterizedTypeReference<List<CredentialType>>() {}, adminToken)
+                    .stream().anyMatch(credential -> "otp".equals(credential.type()));
+        } catch (RuntimeException ignored) {
+            return false;
         }
     }
 

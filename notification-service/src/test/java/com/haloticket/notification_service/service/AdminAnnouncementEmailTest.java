@@ -83,6 +83,8 @@ class AdminAnnouncementEmailTest {
         when(store.claim()).thenReturn(job);
         when(store.renew(job)).thenReturn(true);
         when(store.pendingRecipients(eq(job), eq("snap-1"), anyInt())).thenReturn(List.of(r1, r2, r3), List.of());
+        when(store.claimEmail()).thenReturn(job);
+        when(store.pendingEmailRecipients(eq(job), anyInt())).thenReturn(List.of(r1, r2, r3), List.of());
         when(directory.recipientContacts(List.of("u1", "u2", "u3"))).thenReturn(Map.of(
                 "u1", new RecipientContact("u1", "u1@example.com", "Người dùng 1"),
                 "u2", new RecipientContact("u2", "u2@example.com", "Người dùng 2")
@@ -93,6 +95,10 @@ class AdminAnnouncementEmailTest {
 
         var worker = new AdminAnnouncementWorker(store, directory, notifications, organizerRecipients, emailSender);
         worker.runNext();
+        verifyNoInteractions(emailSender);
+        verify(directory, never()).recipientContacts(any());
+        verify(store).queueEmail(job);
+        worker.runNextEmail();
 
         verify(notifications).deliverAnnouncement("ann-1", "u1", "Cập nhật chính sách", "Nội dung cập nhật", NotificationPriority.IMPORTANT);
         verify(notifications).deliverAnnouncement("ann-1", "u2", "Cập nhật chính sách", "Nội dung cập nhật", NotificationPriority.IMPORTANT);

@@ -1,5 +1,7 @@
 package com.haloticket.event_service.interaction.dto;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -223,7 +225,8 @@ public final class InteractionDtos {
             String resolutionAction,
             String resolutionNote,
             Instant createdAt,
-            Instant updatedAt
+            Instant updatedAt,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Map<String, Object> risk
     ) {}
 
     public record ResolveReportRequest(
@@ -262,7 +265,8 @@ public final class InteractionDtos {
             long helpfulCount,
             boolean hasReply,
             Instant createdAt,
-            Instant updatedAt
+            Instant updatedAt,
+            Map<String, Object> risk
     ) {}
 
     public record AdminCommentItem(
@@ -281,7 +285,8 @@ public final class InteractionDtos {
             long pendingReportCount,
             long replyCount,
             Instant createdAt,
-            Instant updatedAt
+            Instant updatedAt,
+            Map<String, Object> risk
     ) {}
 
     public record ModerationLogItem(
@@ -293,7 +298,10 @@ public final class InteractionDtos {
             String previousStatus,
             String newStatus,
             String reason,
-            Instant createdAt
+            Instant createdAt,
+            String riskId,
+            Integer riskScore,
+            String riskLevel
     ) {}
 
     public record ReviewRevisionItem(
@@ -326,7 +334,9 @@ public final class InteractionDtos {
             List<ReviewRevisionItem> revisions,
             List<ModerationLogItem> auditLogs,
             Instant createdAt,
-            Instant updatedAt
+            Instant updatedAt,
+            Map<String, Object> risk,
+            Map<String, Object> replyRisk
     ) {}
 
     public record PresignReviewMediaRequest(

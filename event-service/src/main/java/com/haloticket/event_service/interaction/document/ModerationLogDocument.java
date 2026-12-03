@@ -28,4 +28,7 @@ public class ModerationLogDocument {
     private String newStatus;
     private String reason;
     private Instant createdAt;
+    private String riskId;
+    private Integer riskScore;
+    private String riskLevel;
 }

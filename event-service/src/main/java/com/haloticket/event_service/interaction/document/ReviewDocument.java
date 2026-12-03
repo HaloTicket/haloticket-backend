@@ -15,7 +15,7 @@ import java.util.List;
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class ReviewDocument {
+public class ReviewDocument implements RiskSubject {
 
     @Id
     private String id;
@@ -29,6 +29,7 @@ public class ReviewDocument {
     private Integer rating;
     private String content;
     private List<MediaItem> media;
+    private InteractionRisk risk;
 
     private ReviewStatus status;
     private long helpfulCount;

@@ -289,6 +289,7 @@ services:
     environment:
       <<: [*environment, *event-scope]
       SERVER_PORT: "8081"
+      SPRING_PROFILES_ACTIVE: "${USER_SERVICE_SPRING_PROFILES_ACTIVE:-}"
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/user_db
       KEYCLOAK_ISSUER_URI: ${KEYCLOAK_PUBLIC_URL:-http://localhost:9080}/realms/${KEYCLOAK_REALM:-haloticket-realm}
       KEYCLOAK_JWK_SET_URI: http://keycloak:8080/realms/${KEYCLOAK_REALM:-haloticket-realm}/protocol/openid-connect/certs

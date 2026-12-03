@@ -155,6 +155,9 @@ class KeycloakAuthAdapterTest {
         mockServer.expect(requestTo("http://localhost:9080/realms/haloticket-realm/protocol/openid-connect/token"))
                 .andExpect(method(HttpMethod.POST))
                 .andRespond(withUnauthorizedRequest());
+        mockServer.expect(requestTo("http://localhost:9080/realms/haloticket-realm/protocol/openid-connect/token"))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withUnauthorizedRequest());
 
         assertThatThrownBy(() -> adapter.login("user@example.com", "WrongPassword!"))
                 .isInstanceOf(AuthException.class)
@@ -164,6 +167,57 @@ class KeycloakAuthAdapterTest {
                     assertThat(authException.status()).isEqualTo(401);
                 });
 
+        mockServer.verify();
+    }
+
+    @Test
+    void loginWithoutOtpReturnsOtpRequiredWhenUserHasOtpConfigured() {
+        mockServer.expect(requestTo("http://localhost:9080/realms/haloticket-realm/protocol/openid-connect/token"))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withUnauthorizedRequest());
+        mockServer.expect(requestTo("http://localhost:9080/realms/haloticket-realm/protocol/openid-connect/token"))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withSuccess("{\"access_token\":\"admin-token\",\"expires_in\":300}", MediaType.APPLICATION_JSON));
+        mockServer.expect(requestTo("http://localhost:9080/admin/realms/haloticket-realm/users?email=admin%40haloticket.vn&exact=true"))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("[{\"id\":\"admin-uuid\",\"email\":\"admin@haloticket.vn\"}]", MediaType.APPLICATION_JSON));
+        mockServer.expect(requestTo("http://localhost:9080/admin/realms/haloticket-realm/users/admin-uuid/credentials"))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("[{\"type\":\"password\",\"createdDate\":1},{\"type\":\"otp\",\"createdDate\":2}]", MediaType.APPLICATION_JSON));
+
+        assertThatThrownBy(() -> adapter.login("admin@haloticket.vn", "HaloAdmin@2026", null))
+                .isInstanceOf(AuthException.class)
+                .satisfies(error -> {
+                    AuthException authException = (AuthException) error;
+                    assertThat(authException.code()).isEqualTo("OTP_REQUIRED");
+                    assertThat(authException.status()).isEqualTo(401);
+                });
+
+        mockServer.verify();
+    }
+
+    @Test
+    void loginWithOtpForwardsOtpFormParameterToKeycloak() {
+        mockServer.expect(requestTo("http://localhost:9080/realms/haloticket-realm/protocol/openid-connect/token"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(content().formDataContains(java.util.Map.of(
+                        "grant_type", "password",
+                        "username", "admin@haloticket.vn",
+                        "password", "HaloAdmin@2026",
+                        "otp", "654321"
+                )))
+                .andRespond(withSuccess("""
+                        {
+                          "access_token": "mfa-access-token",
+                          "refresh_token": "mfa-refresh-token",
+                          "id_token": "mfa-id-token",
+                          "expires_in": 1800
+                        }
+                        """, MediaType.APPLICATION_JSON));
+
+        AuthResponses.Login login = adapter.login("admin@haloticket.vn", "HaloAdmin@2026", "654321");
+
+        assertThat(login.accessToken()).isEqualTo("mfa-access-token");
         mockServer.verify();
     }
 

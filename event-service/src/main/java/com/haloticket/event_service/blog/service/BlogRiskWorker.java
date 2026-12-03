@@ -1,7 +1,7 @@
 package com.haloticket.event_service.blog.service;
 
 import com.haloticket.event_service.blog.repository.BlogRiskRepository;
-import com.haloticket.event_service.blog.service.BlogRiskScanClient.ScanFailure;
+import com.haloticket.event_service.shared.risk.RiskScanClient.ScanFailure;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;

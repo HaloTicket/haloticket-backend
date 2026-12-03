@@ -6,6 +6,7 @@ import com.haloticket.event_service.event.model.EventOrganizerStatus;
 import com.haloticket.event_service.event.repository.EventOrganizerRepository;
 import com.haloticket.event_service.interaction.config.InteractionMongoTx;
 import com.haloticket.event_service.interaction.document.InteractionReactionDocument;
+import com.haloticket.event_service.interaction.document.InteractionRisk;
 import com.haloticket.event_service.interaction.document.ReviewDocument;
 import com.haloticket.event_service.interaction.document.ReviewReplyDocument;
 import com.haloticket.event_service.interaction.document.ReviewRevisionDocument;
@@ -128,6 +129,7 @@ public class ReviewService {
                     .build();
         }
 
+        draft.setRisk(InteractionRisk.queued(false));
         final ReviewDocument toSave = draft;
         Event event = helper.eventsById(List.of(eventId)).get(eventId);
         ReviewDocument doc;
@@ -198,10 +200,11 @@ public class ReviewService {
                 .and("status").ne(ReviewStatus.DELETED));
         Update update = new Update()
                 .set("rating", nextRating)
-                .set("content", nextContent)
-                .set("media", nextMedia)
                 .inc("version", 1L)
                 .set("updatedAt", Instant.now());
+        if (request.content() != null) update.set("content", nextContent);
+        if (request.media() != null) update.set("media", nextMedia);
+        if (request.content() != null || request.media() != null) update.set("risk", InteractionRisk.queued(true));
         ReviewDocument updated = mongoTemplate.findAndModify(
                 query, update, FindAndModifyOptions.options().returnNew(true), ReviewDocument.class);
         if (updated == null) {

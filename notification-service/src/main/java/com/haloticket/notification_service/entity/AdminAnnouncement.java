@@ -33,6 +33,7 @@ public class AdminAnnouncement {
     private String snapshotId;
     private long recipientCount;
     private int attempts;
+    private boolean emailPending;
     private String errorCode;
     private String organizerEventId;
     private String eventTitle;
