@@ -1,0 +1,35 @@
+# Mẫu cấu hình Caddy v2 để truy cập Grafana qua HTTPS trên VPS.
+#
+# Thiết lập bảo mật
+# 1. Giữ Grafana ở địa chỉ 127.0.0.1:3001 trong docker-observability.yml.
+# 2. Giữ Prometheus (9090), Loki (3100), Alloy (12345),
+#    Blackbox Exporter (9115) và các exporter hạ tầng trong mạng nội bộ.
+# 3. Dùng tên miền phụ riêng cho quản trị viên.
+#
+# Đặt các giá trị sau trong haloticket-infrastructure/.env.observability.
+#   GRAFANA_BIND_ADDRESS=127.0.0.1
+#   GRAFANA_PORT=3001
+#   GRAFANA_ROOT_URL=https://grafana.haloticket.vn
+#   GRAFANA_COOKIE_SECURE=true
+
+grafana.haloticket.vn {
+	encode gzip zstd
+
+	# Giới hạn quyền truy cập Grafana theo dải IP tin cậy của đội vận hành hoặc VPN.
+	# @blocked {
+	# 	not remote_ip 203.0.113.10/32 10.8.0.0/24
+	# }
+	# respond @blocked 403
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	reverse_proxy 127.0.0.1:3001 {
+		header_up X-Real-IP {remote_host}
+	}
+}

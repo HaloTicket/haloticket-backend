@@ -14,3 +14,4 @@ redis>=5,<7
 pymongo>=4.9,<5
 sqlglot==30.25.0
 PyJWT[crypto]==2.15.1
+prometheus-client==0.26.0

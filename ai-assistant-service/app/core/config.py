@@ -49,6 +49,28 @@ class Settings(BaseSettings):
     ai_system_log_max_lines: int = 100
     ai_actuator_port: int = 9091  # cổng quản lý của các dịch vụ Spring (không mở ra ngoài mạng compose)
     alert_ssl_domains: str = "haloticket.duckdns.org"  # ALERT_SSL_DOMAINS: các tên miền duy nhất mà /ssl-status được phép kiểm tra
+    monitoring_enabled: bool = True
+    monitoring_demo_enabled: bool = False
+    monitoring_demo_environment: str = "production"
+    monitoring_demo_db_path: str = "/var/lib/haloticket-monitoring-demo/demo.sqlite3"
+    monitoring_demo_seed: int = 42
+    monitoring_scoped_roles_enabled: bool = False
+    monitoring_request_timeout: float = 5.0
+    monitoring_max_concurrency: int = 8
+    monitoring_cache_ttl: float = 15.0
+    monitoring_redis_cache_enabled: bool = True
+    monitoring_cache_environment: str = "default"
+    monitoring_cache_ttls: dict[str, int] = {}
+    monitoring_cache_stale_seconds: int = 300
+    monitoring_cache_redis_headroom_mb: int = 8
+    prometheus_url: str = ""
+    loki_url: str = ""
+    grafana_url: str = ""
+    grafana_public_url: str = ""
+    grafana_service_account_token: str = ""
+    alloy_url: str = ""
+    blackbox_url: str = ""
+    notification_monitoring_url: str = ""
 
     # gọi mô hình (app/services/ai/ai_call.py): chỉ gồm các giới hạn số
     ai_llm_deadline_seconds: int = 45

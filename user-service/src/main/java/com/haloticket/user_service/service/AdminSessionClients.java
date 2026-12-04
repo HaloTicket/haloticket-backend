@@ -1,6 +1,8 @@
 package com.haloticket.user_service.service;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
@@ -16,32 +18,66 @@ import java.util.regex.Pattern;
 
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class AdminSessionClients {
     private static final Pattern BROWSER = Pattern.compile("(?:EdgiOS|EdgA|Edg|OPR|OPiOS|Firefox|FxiOS|Chrome|CriOS|Version)/[0-9]+");
     private final JdbcTemplate jdbc;
+    private volatile boolean schemaReady;
 
     public record Client(String device, String browser) {}
     public record SessionSnapshot(String id, String address, Instant startedAt, Instant lastAccess,
                                   List<String> applications, String device, String browser) {}
 
+    private void ensureSchema() {
+        if (schemaReady) return;
+        synchronized (this) {
+            if (schemaReady) return;
+            jdbc.execute("""
+                    CREATE TABLE IF NOT EXISTS admin_session_clients (
+                        user_subject varchar(255) NOT NULL,
+                        session_id varchar(255) NOT NULL,
+                        device varchar(64),
+                        browser varchar(64),
+                        observed_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                        started_at timestamptz,
+                        last_access timestamptz,
+                        masked_address varchar(64),
+                        applications varchar(512),
+                        PRIMARY KEY (user_subject, session_id)
+                    )
+                    """);
+            jdbc.execute("ALTER TABLE admin_session_clients ADD COLUMN IF NOT EXISTS started_at timestamptz");
+            jdbc.execute("ALTER TABLE admin_session_clients ADD COLUMN IF NOT EXISTS last_access timestamptz");
+            jdbc.execute("ALTER TABLE admin_session_clients ADD COLUMN IF NOT EXISTS masked_address varchar(64)");
+            jdbc.execute("ALTER TABLE admin_session_clients ADD COLUMN IF NOT EXISTS applications varchar(512)");
+            schemaReady = true;
+        }
+    }
+
     public void observe(String subject, String session, String userAgent) {
         if (session == null || session.isBlank() || session.length() > 255) return;
         Client client = parse(userAgent);
         if (client == null) return;
-        int added = jdbc.update("""
-                insert into admin_session_clients (user_subject, session_id, device, browser)
-                values (?, ?, ?, ?) on conflict (user_subject, session_id) do update
-                set device = coalesce(admin_session_clients.device, excluded.device),
-                    browser = coalesce(admin_session_clients.browser, excluded.browser)
-                where admin_session_clients.device is null or admin_session_clients.browser is null
-                """, subject, session, client.device(), client.browser());
-        if (added > 0) jdbc.update("""
-                delete from admin_session_clients where user_subject = ?
-                and observed_at < current_timestamp - interval '30 days'
-                """, subject);
+        try {
+            ensureSchema();
+            int added = jdbc.update("""
+                    insert into admin_session_clients (user_subject, session_id, device, browser)
+                    values (?, ?, ?, ?) on conflict (user_subject, session_id) do update
+                    set device = coalesce(admin_session_clients.device, excluded.device),
+                        browser = coalesce(admin_session_clients.browser, excluded.browser)
+                    where admin_session_clients.device is null or admin_session_clients.browser is null
+                    """, subject, session, client.device(), client.browser());
+            if (added > 0) jdbc.update("""
+                    delete from admin_session_clients where user_subject = ?
+                    and observed_at < current_timestamp - interval '30 days'
+                    """, subject);
+        } catch (DataAccessException ex) {
+            log.warn("Could not record admin session client metadata for subject {}: {}", subject, ex.getMessage());
+        }
     }
 
     public List<SessionSnapshot> endedSessions(String subject, List<KeycloakAuthPort.SessionDetails> active) {
+        ensureSchema();
         var rows = active.stream().filter(session -> session.startedAt() != null).map(session -> {
             String applications = String.join(",", session.clients());
             return new Object[] { subject, session.id(), timestamp(session.startedAt()), timestamp(session.lastAccess()), session.address(),
@@ -71,6 +107,7 @@ public class AdminSessionClients {
     private static Timestamp timestamp(Instant time) { return time == null ? null : Timestamp.from(time); }
 
     public Map<String, Client> forSubject(String subject) {
+        ensureSchema();
         return jdbc.query("""
                 select session_id, device, browser from admin_session_clients where user_subject = ?
                 and observed_at >= current_timestamp - interval '30 days'

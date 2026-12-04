@@ -1,0 +1,895 @@
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: haloticket-availability
+    folder: HaloTicket Monitoring
+    interval: 1m
+    rules:
+      - uid: ht-alert-service-down
+        title: HaloTicket Service Endpoint Down
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: prometheus
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              expr: probe_success{job=~"blackbox-http|blackbox-tcp"}
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              refId: A
+          - refId: B
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: __expr__
+            model:
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              reducer: last
+              settings:
+                mode: dropNN
+              refId: B
+              type: reduce
+          - refId: C
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 1
+                    type: lt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - C
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: B
+              refId: C
+              type: threshold
+        noDataState: NoData
+        execErrState: Error
+        for: 1m
+        annotations:
+          summary: "Service {{ $labels.service }} probe failed"
+          description: "Blackbox probe ({{ $labels.job }}) for {{ $labels.service }} ({{ $labels.instance }}) returned 0 for more than 1 minute."
+        labels:
+          signal: SERVICE_DOWN
+          severity: critical
+          managed_by: provisioning
+        isPaused: false
+
+      - uid: ht-alert-datasource-down
+        title: HaloTicket Observability Component Down
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: prometheus
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              expr: up{job="haloticket-observability"}
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              refId: A
+          - refId: B
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: __expr__
+            model:
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              reducer: last
+              settings:
+                mode: dropNN
+              refId: B
+              type: reduce
+          - refId: C
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 1
+                    type: lt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - C
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: B
+              refId: C
+              type: threshold
+        noDataState: NoData
+        execErrState: Error
+        for: 1m
+        annotations:
+          summary: "Observability component {{ $labels.service }} unreachable"
+          description: "Prometheus scrape up == 0 for observability component {{ $labels.service }}."
+        labels:
+          signal: DATASOURCE_DOWN
+          severity: critical
+          managed_by: provisioning
+        isPaused: false
+
+  - orgId: 1
+    name: haloticket-performance
+    folder: HaloTicket Monitoring
+    interval: 1m
+    rules:
+      - uid: ht-alert-cpu-high
+        title: HaloTicket Service CPU High
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: prometheus
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              expr: process_cpu_usage{job=~"haloticket-spring-services|haloticket-ai-assistant"} * 100
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              refId: A
+          - refId: B
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: __expr__
+            model:
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              reducer: last
+              settings:
+                mode: dropNN
+              refId: B
+              type: reduce
+          - refId: C
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 85
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - C
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: B
+              refId: C
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 5m
+        annotations:
+          summary: "High CPU usage on {{ $labels.service }}"
+          description: "Process CPU usage on {{ $labels.service }} has exceeded 85% for 5 minutes."
+        labels:
+          signal: CPU_HIGH
+          severity: warning
+          managed_by: provisioning
+        isPaused: false
+
+      - uid: ht-alert-memory-high
+        title: HaloTicket JVM Heap Memory High
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: prometheus
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              expr: (sum by (service) (jvm_memory_used_bytes{job="haloticket-spring-services",area="heap"}) / clamp_min(sum by (service) (jvm_memory_max_bytes{job="haloticket-spring-services",area="heap"} > 0), 1)) * 100
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              refId: A
+          - refId: B
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: __expr__
+            model:
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              reducer: last
+              settings:
+                mode: dropNN
+              refId: B
+              type: reduce
+          - refId: C
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 85
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - C
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: B
+              refId: C
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 5m
+        annotations:
+          summary: "High JVM heap usage on {{ $labels.service }}"
+          description: "JVM heap memory utilization on {{ $labels.service }} exceeded 85% for 5 minutes."
+        labels:
+          signal: MEMORY_HIGH
+          severity: warning
+          managed_by: provisioning
+        isPaused: false
+
+      - uid: ht-alert-error-rate-high
+        title: HaloTicket HTTP 5xx Error Rate High
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: prometheus
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              expr: ((sum by (service) (rate(http_server_requests_seconds_count{status=~"5.."}[5m])) / clamp_min(sum by (service) (rate(http_server_requests_seconds_count[5m])), 1e-9)) * 100) and on(service) (sum by (service) (increase(http_server_requests_seconds_count[5m])) >= 20)
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              refId: A
+          - refId: B
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: __expr__
+            model:
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              reducer: last
+              settings:
+                mode: dropNN
+              refId: B
+              type: reduce
+          - refId: C
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 5
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - C
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: B
+              refId: C
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 5m
+        annotations:
+          summary: "HTTP 5xx error rate > 5% on {{ $labels.service }}"
+          description: "Service {{ $labels.service }} is returning > 5% HTTP 5xx responses (with >= 20 requests in 5m)."
+        labels:
+          signal: ERROR_RATE_HIGH
+          severity: critical
+          managed_by: provisioning
+        isPaused: false
+
+      - uid: ht-alert-p95-latency-high
+        title: HaloTicket HTTP P95 Latency High
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: prometheus
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              expr: (histogram_quantile(0.95, sum by (service, le) (rate(http_server_requests_seconds_bucket[5m]))) * 1000) and on(service) (sum by (service) (increase(http_server_requests_seconds_count[5m])) >= 20)
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              refId: A
+          - refId: B
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: __expr__
+            model:
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              reducer: last
+              settings:
+                mode: dropNN
+              refId: B
+              type: reduce
+          - refId: C
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 500
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - C
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: B
+              refId: C
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 3m
+        annotations:
+          summary: "HTTP P95 latency > 500ms on {{ $labels.service }}"
+          description: "HTTP P95 request latency on {{ $labels.service }} exceeded 500ms for 3 minutes (with >= 20 requests in 5m)."
+        labels:
+          signal: P95_LATENCY_HIGH
+          severity: warning
+          managed_by: provisioning
+        isPaused: false
+
+  - orgId: 1
+    name: haloticket-ssl
+    folder: HaloTicket Monitoring
+    interval: 5m
+    rules:
+      - uid: ht-alert-ssl-expiring-30d
+        title: SSL Certificate Expiring Within 30 Days
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: prometheus
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              expr: (probe_ssl_earliest_cert_expiry{job="blackbox-ssl"} - time()) / 86400
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              refId: A
+          - refId: B
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: __expr__
+            model:
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              reducer: last
+              settings:
+                mode: dropNN
+              refId: B
+              type: reduce
+          - refId: C
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 30
+                    type: lt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - C
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: B
+              refId: C
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 10m
+        annotations:
+          summary: "SSL certificate for {{ $labels.domain }} expires in < 30 days"
+          description: "TLS certificate on {{ $labels.domain }} ({{ $labels.instance }}) has fewer than 30 days remaining."
+        labels:
+          signal: SSL_EXPIRY
+          severity: warning
+          managed_by: provisioning
+        isPaused: false
+
+      - uid: ht-alert-ssl-expiring-7d
+        title: SSL Certificate Expiring Within 7 Days
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: prometheus
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              expr: (probe_ssl_earliest_cert_expiry{job="blackbox-ssl"} - time()) / 86400
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              refId: A
+          - refId: B
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: __expr__
+            model:
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              reducer: last
+              settings:
+                mode: dropNN
+              refId: B
+              type: reduce
+          - refId: C
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 7
+                    type: lt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - C
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: B
+              refId: C
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 10m
+        annotations:
+          summary: "SSL certificate for {{ $labels.domain }} expires in < 7 days"
+          description: "Critical: TLS certificate on {{ $labels.domain }} ({{ $labels.instance }}) expires in fewer than 7 days or is already expired."
+        labels:
+          signal: SSL_EXPIRY
+          severity: critical
+          managed_by: provisioning
+        isPaused: false
+
+      - uid: ht-alert-ssl-probe-failed
+        title: Public HTTPS / TLS Probe Failed
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: prometheus
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              expr: probe_success{job="blackbox-ssl"}
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              refId: A
+          - refId: B
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: __expr__
+            model:
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              reducer: last
+              settings:
+                mode: dropNN
+              refId: B
+              type: reduce
+          - refId: C
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 1
+                    type: lt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - C
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: B
+              refId: C
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 10m
+        annotations:
+          summary: "HTTPS/TLS probe failed for {{ $labels.domain }}"
+          description: "Blackbox TLS probe failed for {{ $labels.domain }} ({{ $labels.instance }})."
+        labels:
+          signal: SSL_EXPIRY
+          severity: critical
+          managed_by: provisioning
+        isPaused: false
+
+  - orgId: 1
+    name: haloticket-infra-logs
+    folder: HaloTicket Monitoring
+    interval: 1m
+    rules:
+      - uid: ht-alert-db-pool-high
+        title: HaloTicket HikariCP Pool Utilization High
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: prometheus
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              expr: (sum by (service) (hikaricp_connections_active{job="haloticket-spring-services"}) / clamp_min(sum by (service) (hikaricp_connections_max{job="haloticket-spring-services"} > 0), 1)) * 100
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              refId: A
+          - refId: B
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: __expr__
+            model:
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              reducer: last
+              settings:
+                mode: dropNN
+              refId: B
+              type: reduce
+          - refId: C
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 85
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - C
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: B
+              refId: C
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 3m
+        annotations:
+          summary: "HikariCP pool > 85% active on {{ $labels.service }}"
+          description: "Database connection pool active ratio on {{ $labels.service }} exceeded 85% for 3 minutes."
+        labels:
+          signal: DB_POOL
+          severity: warning
+          managed_by: provisioning
+        isPaused: false
+
+      - uid: ht-alert-kafka-lag-high
+        title: HaloTicket Kafka Consumer Lag High
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: prometheus
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              expr: sum by (consumergroup, topic) (kafka_consumergroup_lag{job="haloticket-infra-exporters"})
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              refId: A
+          - refId: B
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: __expr__
+            model:
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              reducer: last
+              settings:
+                mode: dropNN
+              refId: B
+              type: reduce
+          - refId: C
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 1000
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - C
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: B
+              refId: C
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 5m
+        annotations:
+          summary: "Kafka consumer lag > 1000 on {{ $labels.consumergroup }} / {{ $labels.topic }}"
+          description: "Kafka consumer group {{ $labels.consumergroup }} on topic {{ $labels.topic }} is lagging by > 1000 messages."
+        labels:
+          signal: KAFKA_LAG
+          severity: warning
+          managed_by: provisioning
+        isPaused: false
+
+      - uid: ht-alert-log-error-spike
+        title: HaloTicket Application ERROR Log Spike
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: loki
+            model:
+              datasource:
+                type: loki
+                uid: loki
+              editorMode: code
+              expr: sum by (service) (count_over_time({job="haloticket-service-logs",level="ERROR"}[5m]))
+              queryType: instant
+              refId: A
+          - refId: B
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: __expr__
+            model:
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              reducer: last
+              settings:
+                mode: dropNN
+              refId: B
+              type: reduce
+          - refId: C
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 25
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - C
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: B
+              refId: C
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 2m
+        annotations:
+          summary: "ERROR log spike on {{ $labels.service }}"
+          description: "Service {{ $labels.service }} logged > 25 ERROR entries over the last 5 minutes."
+        labels:
+          signal: LOG_ERROR_SPIKE
+          severity: warning
+          managed_by: provisioning
+        isPaused: false

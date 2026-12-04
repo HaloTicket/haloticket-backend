@@ -1,3 +1,15 @@
+x-plg-logging: &plg-logging
+  driver: local
+  options:
+    max-size: "5m"
+    max-file: "2"
+
+x-plg-defaults: &plg-defaults
+  restart: unless-stopped
+  security_opt:
+    - no-new-privileges:true
+  logging: *plg-logging
+
 services:
   # =================================================================
   # pgAdmin 4 (PostgreSQL Web UI)
@@ -7,7 +19,7 @@ services:
     container_name: haloticket-pgadmin
     restart: unless-stopped
     ports:
-      - "${PGADMIN_PORT:-5050}:80"
+      - "${PGADMIN_BIND_ADDRESS:-127.0.0.1}:${PGADMIN_PORT:-5050}:80"
     environment:
       PGADMIN_DEFAULT_EMAIL: ${PGADMIN_DEFAULT_EMAIL:-admin@haloticket.com}
       PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_DEFAULT_PASSWORD:-admin}
@@ -26,7 +38,7 @@ services:
     container_name: haloticket-kafka-ui
     restart: unless-stopped
     ports:
-      - "${KAFKA_UI_PORT:-9090}:8080"
+      - "${KAFKA_UI_BIND_ADDRESS:-127.0.0.1}:${KAFKA_UI_PORT:-9090}:8080"
     environment:
       KAFKA_CLUSTERS_0_NAME: haloticket
       KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:29092
@@ -41,9 +53,280 @@ services:
     container_name: haloticket-redis-insight
     restart: unless-stopped
     ports:
-      - "${REDIS_INSIGHT_PORT:-5540}:5540"
+      - "${REDIS_INSIGHT_BIND_ADDRESS:-127.0.0.1}:${REDIS_INSIGHT_PORT:-5540}:5540"
     volumes:
       - redis_insight_data:/data
+    networks:
+      - haloticket-network
+
+  # =================================================================
+  # Hệ thống giám sát PLG (`--profile plg`)
+  # Các dịch vụ chạy trong mạng nội bộ. Grafana mặc định chỉ mở cổng trên địa chỉ loopback.
+  # =================================================================
+  prometheus:
+    <<: *plg-defaults
+    profiles: ["plg"]
+    image: prom/prometheus:v3.16.0
+    container_name: ${PLG_CONTAINER_PREFIX:-haloticket}-prometheus
+    mem_limit: ${PROMETHEUS_MEMORY_LIMIT:-384m}
+    cpus: ${PROMETHEUS_CPU_LIMIT:-0.75}
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=${PROMETHEUS_RETENTION_TIME:-30d}
+      - --storage.tsdb.retention.size=${PROMETHEUS_RETENTION_SIZE:-5GB}
+      - --web.enable-lifecycle
+    environment:
+      HALOTICKET_ENV: ${HALOTICKET_ENV:-local}
+    volumes:
+      - ./observability/prometheus:/etc/prometheus:ro
+      - prometheus_data:/prometheus
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    networks:
+      - haloticket-network
+
+  loki:
+    <<: *plg-defaults
+    profiles: ["plg"]
+    image: grafana/loki:3.7.11
+    container_name: ${PLG_CONTAINER_PREFIX:-haloticket}-loki
+    mem_limit: ${LOKI_MEMORY_LIMIT:-384m}
+    cpus: ${LOKI_CPU_LIMIT:-0.75}
+    command:
+      - -config.file=/etc/loki/loki-config.yml
+      - -config.expand-env=true
+    environment:
+      LOKI_RETENTION_PERIOD: ${LOKI_RETENTION_PERIOD:-720h}
+    volumes:
+      - ./observability/loki/loki-config.yml:/etc/loki/loki-config.yml:ro
+      - loki_data:/loki
+    networks:
+      - haloticket-network
+
+  alloy:
+    <<: *plg-defaults
+    profiles: ["plg"]
+    image: grafana/alloy:v1.22.0
+    container_name: ${PLG_CONTAINER_PREFIX:-haloticket}-alloy
+    mem_limit: ${ALLOY_MEMORY_LIMIT:-192m}
+    cpus: ${ALLOY_CPU_LIMIT:-0.5}
+    command:
+      - run
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/var/lib/alloy/data
+      - --disable-reporting
+      - /etc/alloy/config.alloy
+    environment:
+      HALOTICKET_ENV: ${HALOTICKET_ENV:-local}
+    volumes:
+      - ./observability/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - service-logs:/logs:ro
+      - alloy_data:/var/lib/alloy/data
+    healthcheck:
+      test: ["CMD", "/usr/bin/bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/12345"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    depends_on:
+      loki:
+        condition: service_started
+    networks:
+      - haloticket-network
+
+  blackbox-exporter:
+    <<: *plg-defaults
+    profiles: ["plg"]
+    image: prom/blackbox-exporter:v0.29.1
+    container_name: ${PLG_CONTAINER_PREFIX:-haloticket}-blackbox-exporter
+    mem_limit: ${BLACKBOX_MEMORY_LIMIT:-64m}
+    cpus: ${BLACKBOX_CPU_LIMIT:-0.25}
+    command:
+      - --config.file=/etc/blackbox_exporter/config.yml
+    volumes:
+      - ./observability/blackbox/blackbox.yml:/etc/blackbox_exporter/config.yml:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9115/-/healthy"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - haloticket-network
+
+  grafana:
+    <<: *plg-defaults
+    profiles: ["plg"]
+    image: grafana/grafana:13.3.2
+    container_name: ${PLG_CONTAINER_PREFIX:-haloticket}-grafana
+    mem_limit: ${GRAFANA_MEMORY_LIMIT:-640m}
+    cpus: ${GRAFANA_CPU_LIMIT:-1.0}
+    ports:
+      - "${GRAFANA_BIND_ADDRESS:-127.0.0.1}:${GRAFANA_PORT:-3001}:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-haloticket-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-}
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_SECURITY_COOKIE_SECURE: ${GRAFANA_COOKIE_SECURE:-false}
+      GF_SECURITY_DISABLE_GRAVATAR: "true"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_SERVER_ROOT_URL: ${GRAFANA_ROOT_URL:-http://localhost:3001}
+      GF_SERVER_SERVE_FROM_SUB_PATH: ${GRAFANA_SERVE_FROM_SUB_PATH:-false}
+      GF_PATHS_PROVISIONING: /tmp/grafana-provisioning
+      NOTIFICATION_MONITORING_WEBHOOK_URL: ${NOTIFICATION_MONITORING_WEBHOOK_URL:-http://notification-service:8086/api/internal/monitoring/grafana}
+      MONITORING_WEBHOOK_TOKEN: ${MONITORING_WEBHOOK_TOKEN:-}
+    entrypoint:
+      - /bin/sh
+      - -eu
+      - -c
+      - |
+        if [ -z "$${GF_SECURITY_ADMIN_PASSWORD:-}" ] || [ "$${GF_SECURITY_ADMIN_PASSWORD}" = "change-me-strong-grafana-password" ]; then
+          echo "ERROR: GRAFANA_ADMIN_PASSWORD must be set to a non-placeholder password before starting Grafana." >&2
+          exit 1
+        fi
+        rm -rf /tmp/grafana-provisioning
+        mkdir -p /tmp/grafana-provisioning/datasources /tmp/grafana-provisioning/dashboards /tmp/grafana-provisioning/alerting /tmp/grafana-provisioning/plugins
+        cp /etc/grafana/provisioning-src/datasources/* /tmp/grafana-provisioning/datasources/
+        cp /etc/grafana/provisioning-src/dashboards/* /tmp/grafana-provisioning/dashboards/
+        cp /etc/grafana/provisioning-src/alerting/alert-rules.yml /tmp/grafana-provisioning/alerting/
+        if [ -n "$${MONITORING_WEBHOOK_TOKEN:-}" ] && [ "$${MONITORING_WEBHOOK_TOKEN}" != "replace-with-strong-monitoring-webhook-token" ]; then
+          cp /etc/grafana/provisioning-src/alerting/contact-points.yml /tmp/grafana-provisioning/alerting/
+          cp /etc/grafana/provisioning-src/alerting/notification-policies.yml /tmp/grafana-provisioning/alerting/
+          echo "Grafana Alerting: active Notification Service webhook provisioning enabled." >&2
+        else
+          cp /etc/grafana/provisioning-src/alerting/contact-points-inactive.yml /tmp/grafana-provisioning/alerting/
+          echo "Grafana Alerting: MONITORING_WEBHOOK_TOKEN not configured; outbound webhook delivery inactive." >&2
+        fi
+        exec /run.sh
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning-src:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+      start_period: 90s
+    depends_on:
+      prometheus:
+        condition: service_healthy
+      loki:
+        condition: service_started
+    networks:
+      - haloticket-network
+      - observability-admin
+
+  # =================================================================
+  # Các exporter hạ tầng tùy chọn (`--profile plg-exporters`)
+  # =================================================================
+  postgres-exporter:
+    <<: *plg-defaults
+    profiles: ["plg-exporters"]
+    image: prometheuscommunity/postgres-exporter:v0.21.1
+    container_name: ${PLG_CONTAINER_PREFIX:-haloticket}-postgres-exporter
+    mem_limit: ${EXPORTER_MEMORY_LIMIT:-64m}
+    cpus: ${EXPORTER_CPU_LIMIT:-0.25}
+    environment:
+      DATA_SOURCE_URI: postgres:5432/postgres?sslmode=disable
+      DATA_SOURCE_USER: ${POSTGRES_EXPORTER_USER:-${POSTGRES_USER:-haloticket}}
+      DATA_SOURCE_PASS: ${POSTGRES_EXPORTER_PASSWORD:-${POSTGRES_PASSWORD:-}}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9187/metrics"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - haloticket-network
+
+  redis-exporter:
+    <<: *plg-defaults
+    profiles: ["plg-exporters"]
+    image: oliver006/redis_exporter:v1.99.0-alpine
+    container_name: ${PLG_CONTAINER_PREFIX:-haloticket}-redis-exporter
+    mem_limit: ${EXPORTER_MEMORY_LIMIT:-48m}
+    cpus: ${EXPORTER_CPU_LIMIT:-0.2}
+    environment:
+      REDIS_ADDR: redis://redis:6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9121/metrics"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - haloticket-network
+
+  kafka-exporter:
+    <<: *plg-defaults
+    profiles: ["plg-exporters"]
+    image: danielqsj/kafka-exporter:v1.11.0
+    container_name: ${PLG_CONTAINER_PREFIX:-haloticket}-kafka-exporter
+    mem_limit: ${EXPORTER_MEMORY_LIMIT:-64m}
+    cpus: ${EXPORTER_CPU_LIMIT:-0.25}
+    command:
+      - --kafka.server=kafka:29092
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9308/metrics"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    networks:
+      - haloticket-network
+
+  mongodb-exporter:
+    <<: *plg-defaults
+    profiles: ["plg-exporters"]
+    image: percona/mongodb_exporter:0.55.0
+    container_name: ${PLG_CONTAINER_PREFIX:-haloticket}-mongodb-exporter
+    mem_limit: ${EXPORTER_MEMORY_LIMIT:-64m}
+    cpus: ${EXPORTER_CPU_LIMIT:-0.25}
+    command:
+      - --collector.diagnosticdata
+      - --collector.replicasetstatus
+      - --collector.dbstats
+      - --compatible-mode
+    environment:
+      MONGODB_URI: ${MONGODB_EXPORTER_URI:-mongodb://mongodb:27017/?directConnection=true}
+    networks:
+      - haloticket-network
+
+  # =================================================================
+  # Chỉ số máy chủ tùy chọn (`--profile plg-host`)
+  # Dành cho VPS Linux. Trên Docker Desktop cho Windows, chỉ số phản ánh máy ảo Linux.
+  # =================================================================
+  node-exporter:
+    <<: *plg-defaults
+    profiles: ["plg-host"]
+    image: prom/node-exporter:v1.13.1
+    container_name: ${PLG_CONTAINER_PREFIX:-haloticket}-node-exporter
+    mem_limit: ${EXPORTER_MEMORY_LIMIT:-48m}
+    cpus: ${EXPORTER_CPU_LIMIT:-0.2}
+    command:
+      - --path.procfs=/host/proc
+      - --path.sysfs=/host/sys
+      - --path.rootfs=/rootfs
+      - --collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/rootfs:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9100/metrics"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
     networks:
       - haloticket-network
 
@@ -52,8 +335,22 @@ volumes:
     name: haloticket-pgadmin-data
   redis_insight_data:
     name: haloticket-redis-insight-data
+  service-logs:
+    name: haloticket-service-logs
+    external: true
+  prometheus_data:
+    name: ${PLG_VOLUME_PREFIX:-haloticket}-prometheus-data
+  loki_data:
+    name: ${PLG_VOLUME_PREFIX:-haloticket}-loki-data
+  grafana_data:
+    name: ${PLG_VOLUME_PREFIX:-haloticket}-grafana-data
+  alloy_data:
+    name: ${PLG_VOLUME_PREFIX:-haloticket}-alloy-data
 
 networks:
   haloticket-network:
     name: haloticket-network
     external: true
+  observability-admin:
+    name: ${PLG_NETWORK_PREFIX:-haloticket}-observability-admin
+    driver: bridge

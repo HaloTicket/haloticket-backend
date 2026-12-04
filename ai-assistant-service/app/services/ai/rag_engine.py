@@ -5,6 +5,7 @@ import threading
 from sqlalchemy import text
 
 from app.services.ai.customer_sql import SEARCH_MIN_SCORE, VALID_EVENT_FILTER, vector_hit
+from app.services.observability.instrumentation import WORK_DURATION
 
 log = logging.getLogger("ai.rag")
 
@@ -71,6 +72,7 @@ class RAGEngine:
             raise EmbeddingUnavailable("empty vector")
         return vector
 
+    @WORK_DURATION.labels("rag_search").time()
     def search_events(self, db, query: str, top_k: int = 3, min_score: float = SEARCH_MIN_SCORE):
         """Tìm các sự kiện hợp lệ gần câu hỏi nhất, tốt nhất xếp trước. `db` là bất kỳ đối tượng có .execute():
         Connection của engine event chỉ đọc hoặc một Session. Trả về các đối tượng đơn giản (r.EventVector.event_id,

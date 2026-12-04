@@ -82,16 +82,27 @@ Không commit file `.env`. Chi tiết từng biến có chú thích trong `.env.
 
 ## Chạy toàn bộ hệ thống bằng Docker
 
+Trong thư mục backend, chuẩn bị `.env` và `haloticket-infrastructure/.env.observability`
+theo [hướng dẫn cấu hình PLG](haloticket-infrastructure/README.md#104-environment-variables--fail-closed-guards).
+Đặt `PLG_ENV_FILE=./haloticket-infrastructure/.env.observability` trong `.env`.
+
 ```bash
 docker compose up -d
-docker compose ps
 ```
+
+Lệnh này khởi động backend cùng Prometheus, Loki, Grafana, Alloy và Blackbox Exporter.
+Khi chạy từ mã nguồn cục bộ, dùng `docker compose up -d --build` ở lần đầu hoặc sau khi sửa mã backend.
+
+- `docker compose --profile plg-exporters up -d` bật chỉ số chi tiết từ PostgreSQL, Redis, Kafka và MongoDB.
+- `docker compose --profile plg-tools up -d` mở pgAdmin, Kafka UI và RedisInsight.
+- `docker compose --profile plg-host up -d` bổ sung chỉ số máy chủ trên Linux.
 
 Khi các container ở trạng thái `healthy`:
 
 - API Gateway: `http://localhost:8888`
 - Eureka: `http://localhost:8761`
 - Keycloak: `http://localhost:9080`
+- Grafana: `http://localhost:3001`
 - Frontend: `http://localhost:5173` (chạy từ `haloticket-web-app`)
 
 Dừng hệ thống:

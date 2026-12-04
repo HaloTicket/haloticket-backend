@@ -2,6 +2,8 @@ package com.haloticket.notification_service.config;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
+import org.springframework.core.annotation.Order;
+import org.springframework.security.authorization.AuthorizationDecision;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
@@ -18,6 +20,8 @@ import org.springframework.security.oauth2.server.resource.authentication.JwtAut
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.util.StringUtils;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashSet;
@@ -88,10 +92,29 @@ public class SecurityConfig {
      * @throws Exception khi cấu hình không hợp lệ
      */
     @Bean
+    @Order(1)
+    SecurityFilterChain monitoringWebhookChain(HttpSecurity http,
+            @Value("${MONITORING_WEBHOOK_TOKEN:}") String token) throws Exception {
+        byte[] expected = ("Bearer " + token).getBytes(StandardCharsets.UTF_8);
+        return http.securityMatcher("/api/internal/monitoring/grafana")
+                .csrf(csrf -> csrf.disable())
+                .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .authorizeHttpRequests(auth -> auth.anyRequest().access((authentication, context) -> {
+                    String header = context.getRequest().getHeader("Authorization");
+                    return new AuthorizationDecision(!token.isBlank() && header != null
+                            && MessageDigest.isEqual(expected, header.getBytes(StandardCharsets.UTF_8)));
+                }))
+                .build();
+    }
+
+    @Bean
+    @Order(2)
     SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
         return http
                 .csrf(csrf -> csrf.disable())
-                .authorizeHttpRequests(auth -> auth.anyRequest().permitAll())
+                .authorizeHttpRequests(auth -> auth
+                        .requestMatchers("/api/internal/monitoring/admin/**").hasRole("ADMIN")
+                        .anyRequest().permitAll())
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .oauth2ResourceServer(oauth2 -> oauth2.jwt(resource -> resource.decoder(jwtDecoder()).jwtAuthenticationConverter(SecurityConfig::authentication)))
                 .build();
