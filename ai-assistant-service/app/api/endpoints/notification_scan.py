@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, StringConstraints
 
 from app.core.security import require_internal_scan_token
+from app.services.observability.instrumentation import WORK_DURATION
 from app.services.risk.engine import combine
 from app.services.risk.rules import evaluate, load_rules
 
@@ -17,6 +18,7 @@ class NotificationContent(BaseModel):
 
 
 @router.post("/internal/notification-content-scan")
+@WORK_DURATION.labels("sesiscan_notification").time()
 def scan_notification(body: NotificationContent):
     ruleset = load_rules()
     if ruleset is None:

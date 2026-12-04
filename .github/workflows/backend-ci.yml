@@ -22,6 +22,7 @@ jobs:
       marketplace-service: ${{ steps.filter.outputs.marketplace-service }}
       ai-assistant-service: ${{ steps.filter.outputs.ai-assistant-service }}
       shared-files: ${{ steps.filter.outputs.shared-files }}
+      observability-config: ${{ steps.filter.outputs.observability-config }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -65,6 +66,11 @@ jobs:
               - '.env.example'
               - 'DEPLOYMENT.md'
               - 'README.md'
+            observability-config:
+              - 'haloticket-infrastructure/docker-observability.yml'
+              - 'haloticket-infrastructure/docker-observability-integrated.yml'
+              - 'haloticket-infrastructure/.env.observability.example'
+              - 'haloticket-infrastructure/observability/**'
             api-gateway:
               - 'api-gateway/**'
             discovery-server:
@@ -576,7 +582,8 @@ jobs:
   sync-shared-files:
     name: Sync Shared Files to VPS
     needs: [detect-changes, deploy-vps]
-    if: ${{ !cancelled() && needs.detect-changes.result == 'success' && needs.detect-changes.outputs.shared-files == 'true' }}
+    if: ${{ !cancelled() && needs.detect-changes.result == 'success' &&
+      (needs.detect-changes.outputs.shared-files == 'true' || needs.detect-changes.outputs.observability-config == 'true') }}
     runs-on: ubuntu-latest
     steps:
       - name: Deploy Shared Files via SSH
@@ -595,6 +602,7 @@ jobs:
             cd /home/ubuntu/haloticket-backend
             git pull origin ${{ github.ref_name }}
             # Restart alert watchdog service if already running
-            if systemctl is-active --quiet haloticket-alert; then
+            if [[ "${{ needs.detect-changes.outputs.shared-files }}" == "true" ]] &&
+                systemctl is-active --quiet haloticket-alert; then
               sudo systemctl restart haloticket-alert
             fi

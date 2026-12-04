@@ -1,0 +1,10 @@
+apiVersion: 1
+
+# Nạp cấu hình này khi MONITORING_WEBHOOK_TOKEN còn trống hoặc dùng giá trị mẫu.
+# Xóa đích webhook nội bộ đã cấu hình trước đó và đặt lại chính sách gửi thông báo.
+deleteContactPoints:
+  - orgId: 1
+    uid: ht-contact-notification-webhook
+
+resetPolicies:
+  - 1

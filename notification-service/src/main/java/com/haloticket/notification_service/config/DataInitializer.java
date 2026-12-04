@@ -57,6 +57,13 @@ public class DataInitializer implements InitializingBean {
         recipients.createIndex(
                 new Document("announcementId", 1).append("snapshotId", 1).append("emailStatus", 1).append("_id", 1));
 
+        var deliveries = mongo.getCollection("monitoring_deliveries");
+        deliveries.createIndex(new Document("status", 1).append("nextAt", 1));
+        deliveries.createIndex(new Document("status", 1).append("leaseUntil", 1));
+        deliveries.createIndex(new Document("createdAt", -1));
+        mongo.getCollection("monitoring_alerts").createIndex(new Document("status", 1).append("updatedAt", -1));
+        mongo.getCollection("monitoring_alert_events").createIndex(new Document("updatedAt", -1));
+
         seed("ntpl-ticket-confirmation-email", NotificationType.TICKET_CONFIRMATION, NotificationChannel.EMAIL,
                 "HaloTicket - Thanh to\u00e1n th\u00e0nh c\u00f4ng \u0111\u01a1n {{bookingCode}}",
                 "Hi {{fullName}}, your booking {{bookingCode}} has been confirmed.");

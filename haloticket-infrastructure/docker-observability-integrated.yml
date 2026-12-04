@@ -1,0 +1,32 @@
+# Chạy bộ PLG cốt lõi với backend. Bật các công cụ quản trị khi cần.
+services:
+  prometheus:
+    profiles: !reset []
+  loki:
+    profiles: !reset []
+  alloy:
+    profiles: !reset []
+    depends_on:
+      # Tạo volume nhật ký từ image Spring trước khi Alloy gắn chỉ đọc.
+      discovery-server:
+        condition: service_started
+  blackbox-exporter:
+    profiles: !reset []
+  grafana:
+    profiles: !reset []
+  pgadmin:
+    profiles: ["plg-tools"]
+  kafka-ui:
+    profiles: ["plg-tools"]
+  redis-insight:
+    profiles: ["plg-tools"]
+
+# Tạo và dùng chung các tài nguyên hiện có khi chạy từ Compose gốc.
+volumes:
+  service-logs:
+    external: false
+
+networks:
+  haloticket-network:
+    external: false
+    driver: bridge

@@ -13,6 +13,7 @@ from sqlalchemy import text
 
 from app.core.config import settings
 from app.db.session import make_engine
+from app.services.observability.instrumentation import record_ai_call
 
 log = logging.getLogger("ai.usage")
 
@@ -58,6 +59,7 @@ def record(*, route: str, tier: str, provider: str, model: str, ok: bool, error_
     """Ghi một lần gọi mô hình vào ai_usage. Bỏ qua khi chưa cấu hình URL hoặc cầu dao đang mở; mọi lỗi đều bị nuốt."""
     global _breaker_until, _noop_logged
     try:
+        record_ai_call(provider, ok, error_code, latency_ms, input_tokens, output_tokens)
         url = settings.ai_ops_database_url
         if not url:
             if not _noop_logged:

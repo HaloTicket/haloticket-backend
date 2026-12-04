@@ -156,12 +156,68 @@ The VPS uses Caddy v2: `reverse_proxy localhost:8888` with `header_up X-Forwarde
 
 ### System monitoring data (CPU, memory, uptime, logs)
 
-Every Spring service now runs Actuator on its own port 9091 (only `health` and `metrics`; the port is **not published**, the gateway
-refuses `/actuator/**` on its public port 8888) and writes its log to `/logs/<service>.log` in the shared volume
-`haloticket-service-logs` (rotated, 5 MB x 2). ai-assistant reads both inside the compose network. Nothing to configure: rebuild and
-redeploy **all** Java services (new `spring-boot-starter-actuator` dependency, `/logs` in the image) and `ai-assistant-service`.
-A service that was not rebuilt shows "no data" for CPU/memory/uptime; it never shows made-up numbers.
-Check from the server: `docker run --rm --network haloticket-network curlimages/curl -s http://ticket-service:9091/actuator/metrics/process.uptime`.
+Spring services expose health, Micrometer metrics, and the Prometheus registry on the internal
+Actuator port 9091. The gateway blocks Actuator paths on its public port. The PLG stack in
+[`haloticket-infrastructure/docker-observability.yml`](haloticket-infrastructure/docker-observability.yml)
+scrapes these services and FastAPI, reads the shared log volume, and runs independently of the AI Assistant process.
+The HaloTicket Admin UI accesses the monitoring API through the gateway.
+
+The [observability runbook](haloticket-infrastructure/README.md) covers configuration, resource checks,
+backup, rollout, and rollback. The root Compose project starts the backend and monitoring together.
+
+1. Review VPS headroom for PLG and any optional exporters you enable. Prepare the git-ignored configuration from
+   `haloticket-infrastructure/.env.observability.example` and set `PLG_ENV_FILE=./haloticket-infrastructure/.env.observability`
+   in the root `.env`. Keep the webhook secret in sync across both files. Retain the previous service tags and
+   configuration before updating containers.
+2. Make the instrumented backend images available through the existing backend deployment path. On the VPS,
+   keep the default image pull policy and validate the combined project with `docker compose config --quiet`.
+   Run `docker compose up -d` to start the combined project. Compose reuses the existing network and named volumes.
+3. Connect Grafana to the dedicated Caddy site through its
+   loopback port and require Grafana authentication. For remote UI access, set the server-side `GRAFANA_PUBLIC_URL`
+   and the frontend's `VITE_GRAFANA_URL` to that authenticated site.
+4. Validate an authorized monitoring request through the gateway, recent metrics and log ingestion, and Grafana
+   datasource health. Deploy the web build after that check. Activate the authenticated notification webhook only
+   when the receiver is ready, and coordinate the cutover from the existing watchdog.
+
+The CI job for PLG validates configuration and runs component validators. Pulling shared changes to the VPS
+does not start or recreate PLG containers. For a selective rollout or rollback under the combined project,
+use the root Compose file with explicit service names. Keep the named volumes for metrics, logs, Grafana, and Alloy.
+The standalone monitoring Compose file is still available for hosts that run PLG in a separate project.
+
+Monitoring uses the current platform-admin access check. To apply narrower grants in Keycloak, enable
+`MONITORING_SCOPED_ROLES_ENABLED` after assigning `MONITORING_READ` to the administrators who can see the page.
+`MONITORING_LOG_READ`, `MONITORING_LOG_EXPORT`, `MONITORING_ALERT_ACK`, `MONITORING_RULE_WRITE`,
+`MONITORING_CHANNEL_WRITE`, and `MONITORING_SEND_TEST` then control the matching API actions.
+
+#### Cache Redis và điều khiển giám sát
+
+- Monitoring API dùng Redis hiện có qua `REDIS_URL`. Đặt `MONITORING_CACHE_ENVIRONMENT` riêng theo môi trường.
+  `MONITORING_CACHE_TTLS` nhận đối tượng JSON theo mẫu trong `.env.example`. Cấu hình
+  `MONITORING_REDIS_CACHE_ENABLED=false` để bỏ qua cache tổng hợp. Chế độ Demo tiếp tục đọc SQLite riêng.
+- Mỗi môi trường dùng tối đa 64 ô lưu kết quả đã nén, mỗi ô tối đa 32 KiB. Redis chỉ nhận thêm dữ liệu
+  khi còn dư ít nhất `MONITORING_CACHE_REDIS_HEADROOM_MB` dưới ngưỡng `maxmemory`.
+  Chính sách bộ nhớ của Redis và các key nghiệp vụ được giữ nguyên.
+- Khi nguồn giám sát gặp lỗi, API có thể trả bản gần nhất và đánh dấu dữ liệu cũ. Tuổi dữ liệu lưu tạm
+  sau TTL tối đa bằng giá trị nhỏ hơn giữa ba lần TTL của nhóm và `MONITORING_CACHE_STALE_SECONDS`.
+  Nút **Kiểm tra ngay** làm mới cache theo giới hạn một lần mỗi 5 giây trên mỗi tiến trình API.
+- Trạng thái bật/tắt được lưu trên volume của AI Assistant và áp dụng cho Monitoring API.
+  Đặt `MONITORING_ENABLED=true` để cho phép thay đổi từ Admin. Cấp thêm `MONITORING_OPERATE` khi bật
+  phân quyền chi tiết. Prometheus, Loki, Grafana và các trình thu thập vẫn chạy độc lập.
+
+Muốn dùng **Tắt dịch vụ** và **Khởi động lại**, đặt cùng một `MONITORING_RUNNER_TOKEN` ngẫu nhiên (43 đến 128 ký tự
+URL-safe) trong cấu hình Compose và biến môi trường của tài khoản máy chủ chạy runner. Đặt
+`AI_ASSISTANT_BIND_ADDRESS=127.0.0.1` cho cổng 8089. Từ thư mục `ai-assistant-service`, chạy runner với tên project đang chạy và danh sách
+dịch vụ được phép, ví dụ:
+
+```bash
+python -m app.services.observability.restart_runner --project-name haloticket-backend --services event-service loki
+```
+
+Runner dùng Docker CLI trên máy chủ. Nút khả dụng khi runner đang kết nối và dịch vụ nằm trong danh sách
+`--services`. Sau khi cập nhật backend, khởi động lại tiến trình runner để nó đăng ký khả năng bật/tắt.
+Lệnh tắt giữ lại container và volume. Nút khởi động lại có thể bật lại container đã tắt trong project Compose.
+API Gateway, AI Assistant và Discovery chỉ có lệnh khởi động lại để giữ đường điều khiển qua Admin.
+Khi token để trống, Compose vẫn khởi động PLG bằng `docker compose up -d`.
 
 ### Post-deploy checks
 

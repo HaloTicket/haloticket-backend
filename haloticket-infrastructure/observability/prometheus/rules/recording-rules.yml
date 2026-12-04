@@ -1,0 +1,32 @@
+groups:
+  - name: haloticket_http_and_availability
+    interval: 30s
+    rules:
+      - record: haloticket:service_http_requests:rate5m
+        expr: sum by (service) (rate(http_server_requests_seconds_count[5m]))
+
+      - record: haloticket:service_http_errors_5xx:rate5m
+        expr: sum by (service) (rate(http_server_requests_seconds_count{status=~"5.."}[5m]))
+
+      - record: haloticket:service_http_error_ratio_5xx:5m
+        expr: >-
+          sum by (service) (rate(http_server_requests_seconds_count{status=~"5.."}[5m]))
+          / clamp_min(sum by (service) (rate(http_server_requests_seconds_count[5m])), 1e-9)
+
+      - record: haloticket:service_http_latency_p50_seconds:5m
+        expr: histogram_quantile(0.50, sum by (service, le) (rate(http_server_requests_seconds_bucket[5m])))
+
+      - record: haloticket:service_http_latency_p95_seconds:5m
+        expr: histogram_quantile(0.95, sum by (service, le) (rate(http_server_requests_seconds_bucket[5m])))
+
+      - record: haloticket:service_http_latency_p99_seconds:5m
+        expr: histogram_quantile(0.99, sum by (service, le) (rate(http_server_requests_seconds_bucket[5m])))
+
+      - record: haloticket:endpoint_http_requests:rate5m
+        expr: sum by (service, method, uri) (rate(http_server_requests_seconds_count[5m]))
+
+      - record: haloticket:endpoint_http_latency_p95_seconds:5m
+        expr: histogram_quantile(0.95, sum by (service, method, uri, le) (rate(http_server_requests_seconds_bucket[5m])))
+
+      - record: haloticket:service_probe_up:ratio5m
+        expr: avg_over_time(probe_success{job=~"blackbox-http|blackbox-tcp"}[5m])

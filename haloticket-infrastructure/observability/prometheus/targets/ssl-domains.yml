@@ -1,0 +1,13 @@
+# Danh sách đích HTTPS/SSL do máy chủ quản lý, khớp với ALERT_SSL_DOMAINS.
+# Blackbox chỉ thăm dò các đích đã được cấu hình.
+- targets:
+    - https://haloticket-web.pages.dev
+  labels:
+    domain: haloticket-web.pages.dev
+    service_kind: ssl
+
+- targets:
+    - https://haloticket.duckdns.org
+  labels:
+    domain: haloticket.duckdns.org
+    service_kind: ssl

@@ -216,14 +216,44 @@ def _eureka_entry(status: str, latency: Optional[int] = None) -> dict:
 
 
 @router.get("/system-health")
-async def get_system_health():
+async def get_system_health(request: Request = None):
     """Danh sách dịch vụ từ Eureka cùng các phép kiểm tra mà dịch vụ này thực sự làm được. Giá trị không đo được sẽ là null."""
+    if settings.monitoring_enabled and settings.prometheus_url:
+        from app.services.observability import service as observability
+        from app.services.observability.clients import Sources
+
+        shared = getattr(request.app.state, "monitoring_sources", None) if request else None
+        sources = shared or Sources(settings)
+        try:
+            measured = await observability.services(sources)
+        finally:
+            if shared is None:
+                await sources.close()
+        rows = [row for row in measured["data"] if row["kind"] in {"gateway", "discovery", "service"}
+                or row["id"] in {"postgres", "redis"}]
+        if not measured["isStale"] and any(row["endpointStatus"] != "UNKNOWN" for row in rows):
+            kinds = {
+                "ai-assistant-service": "FastAPI Service", "postgres": "PostgreSQL",
+                "redis": "Redis", "discovery-server": "Eureka Naming Registry",
+            }
+            return [{
+                "name": "eureka" if row["id"] == "discovery-server" else row["id"],
+                "port": row["port"], "type": kinds.get(row["id"], "Spring Boot Service"),
+                "status": "UNKNOWN" if row["status"] == "DEGRADED" else row["status"],
+                "uptime": service_metrics.format_uptime(row["uptimeSeconds"])
+                if row["uptimeSeconds"] is not None else None,
+                "latencyMs": round(row["latencyMs"]) if row["latencyMs"] is not None else None,
+                "memoryUsage": f'{row["memoryBytes"] / 1048576:.0f} MB' if row["memoryBytes"] is not None else None,
+                "cpuLoad": f'{row["cpuPct"]:.1f}%' if row["cpuPct"] is not None else None,
+            } for row in rows]
+
     eureka_url = f"{settings.eureka_server.rstrip('/')}/apps"
     entries = []
     eureka = _eureka_entry("DOWN")
     try:
         started = time.monotonic()
-        async with httpx.AsyncClient() as client:
+        pool = httpx.Limits(max_connections=8, max_keepalive_connections=8)
+        async with httpx.AsyncClient(limits=pool) as client:
             response = await client.get(eureka_url, headers={"Accept": "application/json"}, timeout=5.0)
             if response.status_code != 200:
                 raise ValueError("eureka status")
@@ -280,9 +310,10 @@ async def get_system_health():
 
 # Nhật ký hệ thống
 _TOKEN_PATTERNS = [
+    (re.compile(r"(?i)((?:\x22|\x27)(?:[\w-]*(?:token|password|secret)|passwd|authorization|api[_-]?key|cookie|otp)(?:\x22|\x27)\s*:\s*)(?:\x22(?:\\.|[^\x22\\])*\x22|\x27(?:\\.|[^\x27\\])*\x27|[^\s,}]+)"), r'\1"[hidden]"'),
     (re.compile(r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*"), "[token]"),
     (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}"), r"\1 [token]"),
-    (re.compile(r"(?i)\b(token|access_token|refresh_token|password|passwd|secret|api[_-]?key|authorization)(\s*[=:]\s*)[^\s&,;\"']+"), r"\1\2[hidden]"),
+    (re.compile(r"(?i)\b([\w-]*(?:token|password|secret)|passwd|authorization|api[_-]?key|cookie|otp)(\s*[=:]\s*)[^\s&,;\"']+"), r"\1\2[hidden]"),
     (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"), "[email]"),
     (re.compile(r"\b[A-Za-z0-9+/_-]{40,}={0,2}"), "[hidden]"),
 ]
