@@ -1,3 +1,9 @@
+include:
+  - path:
+      - ./haloticket-infrastructure/docker-observability.yml
+      - ./haloticket-infrastructure/docker-observability-integrated.yml
+    env_file: ${PLG_ENV_FILE:-./haloticket-infrastructure/.env.observability.example}
+
 x-logging: &logging
   driver: local
   options:
@@ -5,6 +11,7 @@ x-logging: &logging
     max-file: "2"
 
 x-runtime: &runtime
+  pull_policy: ${HALOTICKET_SERVICE_PULL_POLICY:-missing}
   env_file:
     - .env
   restart: unless-stopped
@@ -14,7 +21,7 @@ x-runtime: &runtime
   read_only: true
   tmpfs:
     - /tmp:size=32m,mode=1777
-  # mỗi service ghi file log riêng vào đây (LOGGING_FILE_NAME bên dưới); ai-assistant gắn cùng volume ở chế độ chỉ đọc
+  # Mỗi dịch vụ ghi vào một tệp nhật ký riêng trên volume dùng chung.
   volumes:
     - service-logs:/logs
   security_opt: [no-new-privileges:true]
@@ -35,10 +42,11 @@ x-service-environment: &service-environment
   KAFKA_BOOTSTRAP_SERVERS: kafka:29092
   SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
   # giám sát hệ thống: Actuator chạy cổng riêng (9091 KHÔNG publish, chỉ truy cập được trong mạng compose), chỉ bật
-  # health và metrics; gateway cũng chặn /actuator/** từ bên ngoài. ai-assistant đọc CPU, bộ nhớ và uptime từ cổng này.
+  # health, metrics và prometheus. Gateway chặn /actuator/** trên cổng công khai.
   MANAGEMENT_SERVER_PORT: "9091"
-  MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE: health,metrics
+  MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE: health,metrics,prometheus
   MANAGEMENT_ENDPOINT_HEALTH_SHOW_DETAILS: never
+  SPRING_APPLICATION_JSON: '{"management":{"metrics":{"distribution":{"percentiles-histogram":{"http.server.requests":true,"spring.cloud.gateway.requests":true}}}}}'
   # mỗi service một file log trong volume dùng chung, có xoay vòng (log JSON của Docker vẫn giữ nguyên)
   LOGGING_FILE_NAME: /logs/$${spring.application.name}.log
   LOGGING_LOGBACK_ROLLINGPOLICY_MAX_FILE_SIZE: 5MB
@@ -482,6 +490,8 @@ services:
       SMTP_FROM: ${SMTP_FROM:-no-reply@haloticket.local}
       SMTP_AUTH: ${SMTP_AUTH:-true}
       SMTP_STARTTLS: ${SMTP_STARTTLS:-true}
+      MONITORING_WEBHOOK_TOKEN: ${MONITORING_WEBHOOK_TOKEN:-}
+      ALERT_TELEGRAM_BOT_TOKEN: ${ALERT_TELEGRAM_BOT_TOKEN:-}
       NOTIFICATION_GIFT_ACCEPT_BASE_URL: ${GIFT_ACCEPT_BASE_URL:-http://localhost:5173/gifts/accept}
       PUBLIC_FRONTEND_URL: ${PUBLIC_FRONTEND_URL:-http://localhost:5173}
     healthcheck:
@@ -523,13 +533,14 @@ services:
 
   ai-assistant-service:
     image: ${DOCKERHUB_USERNAME:-haloticket}/haloticket-ai-assistant-service:${IMAGE_TAG:-latest}
+    pull_policy: ${HALOTICKET_SERVICE_PULL_POLICY:-missing}
     build:
       context: ./ai-assistant-service
       dockerfile: Dockerfile
     container_name: haloticket-ai-assistant
     restart: unless-stopped
     mem_limit: ${AI_ASSISTANT_MEMORY_LIMIT:-384m}
-    ports: ["${SERVICE_BIND_ADDRESS:-127.0.0.1}:${AI_ASSISTANT_PORT:-8089}:8089"]
+    ports: ["${AI_ASSISTANT_BIND_ADDRESS:-${SERVICE_BIND_ADDRESS:-127.0.0.1}}:${AI_ASSISTANT_PORT:-8089}:8089"]
     environment:
       # tài khoản database dùng chung (giá trị hiệu lực như trước; mật khẩu lấy từ .env, không ghi trong file này).
       - DATABASE_URL=postgresql+psycopg2://${POSTGRES_USER:-haloticket}:${POSTGRES_PASSWORD}@postgres:5432/event_db
@@ -575,6 +586,29 @@ services:
       - AI_SCOPE_PUBLIC_RELATIONS=${AI_SCOPE_PUBLIC_RELATIONS:-v_venues,v_event_categories}
       - AI_SQL_ALLOWED_RELATIONS=${AI_SQL_ALLOWED_RELATIONS:-v_events,v_event_showtimes,v_ticket_types,v_ticket_sales_daily,v_booking_summary_daily,v_event_views_daily,v_vouchers,v_venues,v_event_categories,v_search_terms,v_user_signups_daily,v_payment_attempts_daily,v_payout_requests_daily}
       - ALERT_SSL_DOMAINS=${ALERT_SSL_DOMAINS:-haloticket-web.pages.dev,haloticket.duckdns.org}
+      - MONITORING_ENABLED=${MONITORING_ENABLED:-true}
+      - MONITORING_DEMO_ENABLED=${MONITORING_DEMO_ENABLED:-false}
+      - MONITORING_DEMO_ENVIRONMENT=${MONITORING_DEMO_ENVIRONMENT:-production}
+      - MONITORING_DEMO_SEED=${MONITORING_DEMO_SEED:-42}
+      - MONITORING_SCOPED_ROLES_ENABLED=${MONITORING_SCOPED_ROLES_ENABLED:-false}
+      - MONITORING_REQUEST_TIMEOUT=${MONITORING_REQUEST_TIMEOUT:-5}
+      - MONITORING_MAX_CONCURRENCY=${MONITORING_MAX_CONCURRENCY:-8}
+      - MONITORING_CACHE_TTL=${MONITORING_CACHE_TTL:-15}
+      - MONITORING_REDIS_CACHE_ENABLED=${MONITORING_REDIS_CACHE_ENABLED:-true}
+      - MONITORING_CACHE_ENVIRONMENT=${MONITORING_CACHE_ENVIRONMENT:-local}
+      - MONITORING_CACHE_TTLS=${MONITORING_CACHE_TTLS:-{}}
+      - MONITORING_CACHE_STALE_SECONDS=${MONITORING_CACHE_STALE_SECONDS:-300}
+      - MONITORING_CACHE_REDIS_HEADROOM_MB=${MONITORING_CACHE_REDIS_HEADROOM_MB:-8}
+      - MONITORING_RUNNER_TOKEN=${MONITORING_RUNNER_TOKEN:-}
+      - PROMETHEUS_URL=${PROMETHEUS_URL:-http://prometheus:9090}
+      - LOKI_URL=${LOKI_URL:-http://loki:3100}
+      - GRAFANA_URL=${GRAFANA_URL:-http://grafana:3000}
+      - GRAFANA_PUBLIC_URL=${GRAFANA_PUBLIC_URL:-}
+      - GRAFANA_SERVICE_ACCOUNT_TOKEN=${GRAFANA_SERVICE_ACCOUNT_TOKEN:-}
+      - ALLOY_URL=${ALLOY_URL:-http://alloy:12345}
+      - BLACKBOX_URL=${BLACKBOX_URL:-http://blackbox-exporter:9115}
+      - NOTIFICATION_MONITORING_URL=${NOTIFICATION_MONITORING_URL:-http://notification-service:8086}
+      - MONITORING_LOG_FILE=/logs/ai-assistant-service.log
       # giới hạn số lần gọi mô hình, kiểm soát chi phí và giới hạn tốc độ (chỉ là số; mặc định ở bên dưới).
       - AI_LLM_DEADLINE_SECONDS=${AI_LLM_DEADLINE_SECONDS:-45}
       - AI_DAILY_CALL_BUDGET=${AI_DAILY_CALL_BUDGET:-2000}
@@ -600,11 +634,12 @@ services:
       - AI_MAX_TOKENS_EVENT_CONTENT=${AI_MAX_TOKENS_EVENT_CONTENT:-1200}
       - AI_MAX_TOKENS_ANALYSIS=${AI_MAX_TOKENS_ANALYSIS:-900}
       - AI_MAX_TOKENS_VOUCHER_STRATEGY=${AI_MAX_TOKENS_VOUCHER_STRATEGY:-900}
-      # giám sát hệ thống: file log của các service (chỉ đọc) và cổng Actuator của chúng
+      # Đọc nhật ký của các dịch vụ và ghi nhật ký yêu cầu FastAPI trên volume dùng chung.
       - AI_SYSTEM_LOG_DIR=/logs
       - AI_ACTUATOR_PORT=${AI_ACTUATOR_PORT:-9091}
     volumes:
-      - service-logs:/logs:ro
+      - service-logs:/logs
+      - monitoring-demo-data:/var/lib/haloticket-monitoring-demo
     # chỉ kiểm tra tiến trình: không phụ thuộc database hay mô hình.
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8089/health', timeout=4)"]
@@ -620,6 +655,7 @@ services:
     networks:
       - haloticket-network
 volumes:
+  monitoring-demo-data:
   mongodb-data:
     name: ${MONGO_DATA_VOLUME:-haloticket-mongodb-data-v2}
   postgres_data:
@@ -628,10 +664,3 @@ volumes:
     name: haloticket-redis-data
   kafka_data:
     name: haloticket-kafka-data
-  service-logs:
-    name: haloticket-service-logs
-
-networks:
-  haloticket-network:
-    name: haloticket-network
-    driver: bridge

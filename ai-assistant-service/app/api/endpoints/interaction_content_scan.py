@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, StrictBool, field_validator
 
 from app.core.security import require_internal_scan_token
+from app.services.observability.instrumentation import WORK_DURATION
 from app.services.risk import interaction
 
 
@@ -26,5 +27,6 @@ class InteractionContent(BaseModel):
 
 
 @router.post("/internal/interaction-content-scan")
+@WORK_DURATION.labels("sesiscan_interaction").time()
 def scan_interaction(body: InteractionContent):
     return interaction.assess(body.content, body.has_media)

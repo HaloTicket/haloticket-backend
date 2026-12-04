@@ -1,0 +1,136 @@
+logging {
+	level  = "warn"
+	format = "logfmt"
+}
+
+local.file_match "service_logs" {
+	path_targets = [{
+		__path__    = "/logs/*.log",
+		job         = "haloticket-service-logs",
+		environment = coalesce(sys.env("HALOTICKET_ENV"), "local"),
+	}]
+	sync_period = "5s"
+}
+
+loki.source.file "service_logs" {
+	targets       = local.file_match.service_logs.targets
+	forward_to    = [loki.process.haloticket_logs.receiver]
+	tail_from_end = false
+}
+
+loki.process "haloticket_logs" {
+	// Gộp stack trace Java và lỗi nhiều dòng, đồng thời giữ mỗi bản ghi JSON trên một dòng.
+	stage.multiline {
+		firstline     = "^(?:\\{|\\d{4}-\\d{2}-\\d{2}[T ]\\d{2}:\\d{2}:\\d{2})"
+		max_wait_time = "3s"
+		max_lines     = 128
+	}
+
+	// Lấy tên dịch vụ từ /logs/<service>.log khi đọc nhật ký văn bản cũ.
+	stage.regex {
+		source     = "filename"
+		expression = ".*/(?P<file_service>[a-z0-9][a-z0-9-]*)\\.log$"
+	}
+
+	// Che thêm dữ liệu nhạy cảm trước khi gửi vào Loki. Ứng dụng vẫn che dữ liệu trước khi ghi.
+	stage.replace {
+		expression = "(eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]*)"
+		replace    = "[REDACTED_JWT]"
+	}
+
+	stage.replace {
+		expression = "(?i)(?:bearer|basic)\\s+([A-Za-z0-9._~+/=-]{8,})"
+		replace    = "[REDACTED]"
+	}
+
+	stage.replace {
+		expression = "(?i)\"?(?:password|passwd|secret|api[_-]?key|access_token|refresh_token|authorization|bot_token|smtp_password)\"?\\s*[:=]\\s*\"?([^\\s\",;&}]+)"
+		replace    = "[REDACTED]"
+	}
+
+	// Tách bản ghi JSON của FastAPI hoặc phần JSON do CorrelationFilter ghi sau tiền tố nhật ký Spring Boot.
+	stage.regex {
+		expression = "^(?:\\d{4}-\\d{2}-\\d{2}[T ]\\d{2}:\\d{2}:\\d{2}(?:[.,]\\d+)?(?:Z|[+-]\\d{2}:?\\d{2})?\\s+(?:TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL|CRITICAL|AUDIT)\\b.*?\\s:\\s+)?(?P<json_payload>\\{.*\\})\\s*$"
+	}
+
+	// Phân tích phần JSON đã tách và giữ lại các dòng văn bản thường.
+	stage.json {
+		source      = "json_payload"
+		expressions = {
+			json_timestamp   = "timestamp",
+			json_service     = "service",
+			json_env         = "environment",
+			json_level       = "level",
+			json_correlation = "correlationId",
+			json_request     = "requestId",
+		}
+	}
+
+	// Phân tích nhật ký văn bản hiện có của Spring Boot và FastAPI khi thiếu JSON.
+	stage.regex {
+		expression = "^(?P<plain_timestamp>\\d{4}-\\d{2}-\\d{2}[T ]\\d{2}:\\d{2}:\\d{2}(?:[.,]\\d+)?(?:Z|[+-]\\d{2}:?\\d{2})?)\\s+(?P<plain_level>TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL|CRITICAL|AUDIT)\\b"
+	}
+
+	stage.template {
+		source   = "service"
+		template = "{{ $svc := or .json_service .file_service }}{{ if $svc }}{{ ToLower $svc }}{{ else }}unknown{{ end }}"
+	}
+
+	stage.template {
+		source   = "environment"
+		template = "{{ if .json_env }}{{ ToLower .json_env }}{{ else }}{{ .environment }}{{ end }}"
+	}
+
+	stage.template {
+		source   = "level"
+		template = "{{ $lvl := ToUpper (or .json_level .plain_level) }}{{ if eq $lvl \"WARNING\" }}WARN{{ else if or (eq $lvl \"FATAL\") (eq $lvl \"CRITICAL\") }}ERROR{{ else if $lvl }}{{ $lvl }}{{ else }}INFO{{ end }}"
+	}
+
+	stage.template {
+		source   = "log_timestamp"
+		template = "{{ or .json_timestamp .plain_timestamp }}"
+	}
+
+	stage.template {
+		source   = "is_json"
+		template = "{{ if or .json_service .json_timestamp .json_correlation .json_request }}true{{ end }}"
+	}
+
+	stage.timestamp {
+		source            = "log_timestamp"
+		format            = "RFC3339Nano"
+		fallback_formats  = ["RFC3339", "2006-01-02 15:04:05,000", "2006-01-02 15:04:05.000", "2006-01-02T15:04:05"]
+		action_on_failure = "fudge"
+	}
+
+	// Chỉ lập chỉ mục các nhãn có ít giá trị khác nhau. Bỏ nhãn tạm `is_json` ngay sau khi so khớp.
+	stage.labels {
+		values = {
+			service     = "",
+			environment = "",
+			level       = "",
+			is_json     = "",
+		}
+	}
+
+	// Bỏ tiền tố Spring Boot để Loki đọc trực tiếp phần JSON bằng `| json | correlationId=...`.
+	stage.match {
+		selector = "{is_json=\"true\"}"
+
+		stage.output {
+			source = "json_payload"
+		}
+	}
+
+	stage.label_drop {
+		values = ["filename", "is_json"]
+	}
+
+	forward_to = [loki.write.local_loki.receiver]
+}
+
+loki.write "local_loki" {
+	endpoint {
+		url = "http://loki:3100/loki/api/v1/push"
+	}
+}

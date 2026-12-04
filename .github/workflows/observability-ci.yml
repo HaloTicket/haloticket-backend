@@ -1,0 +1,68 @@
+name: HaloTicket observability configuration
+
+on:
+  push:
+    branches: [feat/plg-observability]
+    paths:
+      - haloticket-infrastructure/**
+      - docker-compose.yml
+      - .env.example
+      - .github/workflows/observability-ci.yml
+  pull_request:
+    paths:
+      - haloticket-infrastructure/**
+      - docker-compose.yml
+      - .env.example
+      - .github/workflows/observability-ci.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      PLG_COMPOSE: haloticket-infrastructure/docker-observability.yml
+      PLG_TEMPLATE: haloticket-infrastructure/.env.observability.example
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate deployment configuration
+        run: |
+          set -euo pipefail
+          docker compose --env-file "$PLG_TEMPLATE" -f "$PLG_COMPOSE" --profile '*' config --quiet
+          for service in prometheus loki grafana alloy blackbox-exporter; do
+            docker compose --env-file "$PLG_TEMPLATE" -f "$PLG_COMPOSE" --profile plg config --services |
+              grep -Fx "$service"
+          done
+          cp .env.example .env
+          default_services=$(docker compose config --services)
+          optional_services=$(docker compose --profile plg-exporters --profile plg-tools --profile plg-host config --services)
+          for service in api-gateway ai-assistant-service prometheus loki grafana alloy blackbox-exporter; do
+            grep -Fx "$service" <<< "$default_services"
+          done
+          for service in postgres-exporter redis-exporter kafka-exporter mongodb-exporter node-exporter pgadmin kafka-ui redis-insight; do
+            if grep -Fxq "$service" <<< "$default_services"; then
+              echo "Dịch vụ tùy chọn đang bật mặc định ($service)"
+              exit 1
+            fi
+            grep -Fx "$service" <<< "$optional_services"
+          done
+      - name: Validate Prometheus, Loki, Alloy and Blackbox
+        run: |
+          set -euo pipefail
+          runtime="$PWD/haloticket-infrastructure/observability"
+          resolved=$(docker compose --env-file "$PLG_TEMPLATE" -f "$PLG_COMPOSE" --profile plg config --format json)
+          prometheus=$(jq -er '.services.prometheus.image' <<< "$resolved")
+          loki=$(jq -er '.services.loki.image' <<< "$resolved")
+          alloy=$(jq -er '.services.alloy.image' <<< "$resolved")
+          blackbox=$(jq -er '.services["blackbox-exporter"].image' <<< "$resolved")
+          docker run --rm -e HALOTICKET_ENV=ci --entrypoint /bin/promtool -v "$runtime/prometheus:/etc/prometheus:ro" \
+            "$prometheus" check config /etc/prometheus/prometheus.yml
+          docker run --rm -e LOKI_RETENTION_PERIOD=720h -v "$runtime/loki/loki-config.yml:/etc/loki/loki-config.yml:ro" \
+            "$loki" -config.file=/etc/loki/loki-config.yml -config.expand-env=true -verify-config=true
+          docker run --rm -e HALOTICKET_ENV=ci -v "$runtime/alloy/config.alloy:/etc/alloy/config.alloy:ro" \
+            "$alloy" validate /etc/alloy/config.alloy
+          docker run --rm -v "$runtime/blackbox/blackbox.yml:/etc/blackbox_exporter/config.yml:ro" \
+            "$blackbox" --config.file=/etc/blackbox_exporter/config.yml --config.check
