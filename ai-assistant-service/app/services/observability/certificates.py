@@ -16,8 +16,8 @@ def domains(settings):
                               for value in settings.alert_ssl_domains.split(",") if value.strip()))
 
 
-def _row(domain, expires, healthy, checked, issuer=None, protocol=None, issued=None):
-    seconds = expires - datetime.now(timezone.utc).timestamp() if expires is not None else None
+def _row(domain, expires, healthy, checked, issuer=None, protocol=None, issued=None, *, at=None):
+    seconds = expires - (at or datetime.now(timezone.utc)).timestamp() if expires is not None else None
     if seconds is not None and seconds <= 0:
         status = "EXPIRED"
     elif healthy == 0:
@@ -103,12 +103,12 @@ class Certificates:
                         status="NO_DATA" if not any(row["checkedAt"] for row in rows)
                         and probes.status == "CONNECTED" else None)
 
-    async def history(self, period):
-        return await remember(self.sources, "ssl_history", (period, domains(self.sources.settings)),
-                              lambda: self._history(period), group="ssl")
+    async def history(self, period, *, at=None):
+        return await remember(self.sources, "ssl_history", (period, domains(self.sources.settings), at),
+                              lambda: self._history(period, at), group="ssl")
 
-    async def _history(self, period):
-        start, end, step = window(period)
+    async def _history(self, period, at=None):
+        start, end, step = window(period, at)
         readings = await asyncio.gather(
             self.sources.prom('min by (domain) (probe_ssl_earliest_cert_expiry{domain!=""})', start, end, step),
             self.sources.prom('min by (domain) (probe_success{domain!=""})', start, end, step),
@@ -123,9 +123,10 @@ class Certificates:
         for row in prom_rows(readings[1]):
             domain = row.get("metric", {}).get("domain")
             if domain in allowed:
-                points.extend(_row(domain, expiries.get((domain, stamp)), number(value), utc_timestamp(stamp))
+                points.extend(_row(domain, expiries.get((domain, stamp)), number(value), utc_timestamp(stamp), at=at)
                               for stamp, value in row.get("values", []))
-        points.extend(self.recent.values())
+        points.extend(row for row in self.recent.values()
+                      if at is None or datetime.fromisoformat(row["checkedAt"]) <= at)
         points.sort(key=lambda item: item["checkedAt"], reverse=True)
         return response(points[:100], readings,
                         status="NO_DATA" if not points and readings[1].status == "CONNECTED" else None)
