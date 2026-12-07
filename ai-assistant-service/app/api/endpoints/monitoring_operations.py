@@ -18,6 +18,7 @@ runner_router = APIRouter(prefix=operations.RUNNER_API_PREFIX, include_in_schema
 
 Admin = Annotated[dict, Depends(require_admin)]
 Service = Annotated[str, Path(pattern=r"^[a-z0-9][a-z0-9-]{0,79}$")]
+_control_lock = asyncio.Lock()
 
 
 def _has_scope(claims, scope):
@@ -59,8 +60,10 @@ def _control(claims):
         except (OSError, sqlite3.Error):
             # Lỗi hàng đợi không được khóa thao tác bật/tắt giám sát.
             pass
+    paused_at = operations.monitoring_paused_at(settings) if not enabled else None
     return {
         "enabled": enabled, "canChange": settings.monitoring_enabled and can_operate,
+        **({"pausedAt": paused_at.isoformat()} if paused_at else {}),
         "restart": {
             "available": bool(service_ids), "serviceIds": service_ids,
             "supportedServiceIds": sorted(operations.RESTARTABLE_SERVICES) if enabled and can_operate else [],
@@ -117,10 +120,13 @@ def get_control(response: Response, claims: Admin):
 @router.put("/control")
 async def put_control(request: Request, data: ToggleMonitoring, claims: Admin):
     _check_scopes(claims, "READ", "OPERATE")
-    if await asyncio.to_thread(_execute, operations.set_monitoring_enabled, settings, data.enabled):
-        action = "MONITORING_ENABLED" if data.enabled else "MONITORING_DISABLED"
-        record_admin_action(action, claims.get("sub"), "system-monitoring")
-        await _invalidate_cache(request, "all")
+    if "demoScenario" in request.query_params:
+        raise HTTPException(409, detail={"code": "MONITORING_CONTROL_DEMO_UNAVAILABLE"})
+    async with _control_lock:
+        if await asyncio.to_thread(_execute, operations.set_monitoring_enabled, settings, data.enabled):
+            action = "MONITORING_ENABLED" if data.enabled else "MONITORING_DISABLED"
+            record_admin_action(action, claims.get("sub"), "system-monitoring")
+            await _invalidate_cache(request, "all")
     return await asyncio.to_thread(_control, claims)
 
 

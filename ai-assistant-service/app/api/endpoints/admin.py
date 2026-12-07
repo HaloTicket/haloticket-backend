@@ -218,6 +218,11 @@ def _eureka_entry(status: str, latency: Optional[int] = None) -> dict:
 @router.get("/system-health")
 async def get_system_health(request: Request = None):
     """Danh sách dịch vụ từ Eureka cùng các phép kiểm tra mà dịch vụ này thực sự làm được. Giá trị không đo được sẽ là null."""
+    from app.services.observability.operations import monitoring_enabled
+
+    if settings.monitoring_enabled and not monitoring_enabled(settings):
+        # Sidebar vẫn xác nhận API đang trực tuyến mà không thăm dò dịch vụ khác.
+        return [system_probe.self_entry()]
     if settings.monitoring_enabled and settings.prometheus_url:
         from app.services.observability import service as observability
         from app.services.observability.clients import Sources
@@ -391,6 +396,19 @@ def _logs_from_directory(directory: str) -> dict:
 @router.get("/system-logs")
 def get_system_logs():
     """Chỉ trả dòng nhật ký thật: `{entries, source:{status: ok|empty|unavailable}}`. Không có mục giả."""
+    from app.services.observability.operations import control_state, save_snapshot_view, snapshot_view
+
+    enabled, generation = control_state(settings)
+    if settings.monitoring_enabled and not enabled:
+        saved = snapshot_view(settings, "system-logs")
+        return saved if saved is not None else {"entries": [], "source": {"status": "empty"}}
+    result = _system_logs()
+    if enabled and result["source"]["status"] != "unavailable":
+        save_snapshot_view(settings, "system-logs", result, generation)
+    return result
+
+
+def _system_logs():
     if settings.ai_system_log_dir:
         return _logs_from_directory(settings.ai_system_log_dir)
     log_path = settings.ai_system_log_file  # đúng một tệp đã cấu hình, không bao giờ lấy đường dẫn từ yêu cầu

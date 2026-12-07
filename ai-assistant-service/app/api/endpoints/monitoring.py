@@ -4,6 +4,7 @@ import asyncio
 import csv
 import io
 from datetime import datetime
+from functools import wraps
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
@@ -13,9 +14,12 @@ from pydantic import BaseModel, Field
 from app.core.config import settings
 from app.core.security import require_admin, roles_of
 from app.services.observability import alerts, logs, service
+from app.services.observability.clients import response
 from app.services.observability.demo_seed import SCENARIOS
 from app.services.observability.instrumentation import record_admin_action
-from app.services.observability.operations import monitoring_enabled
+from app.services.observability.operations import (
+    control_state, monitoring_enabled, monitoring_paused_at, save_snapshot_view, snapshot_view,
+)
 from app.services.observability.signals import csv_value
 
 def monitoring_permission(role):
@@ -28,14 +32,13 @@ def monitoring_permission(role):
     return Depends(require_scope)
 
 
-def require_monitoring(request: Request):
-    if request.url.path.endswith("/demo-availability"):
-        return
+def require_monitoring():
     if not monitoring_enabled(settings):
         raise HTTPException(503, detail={"code": "MONITORING_DISABLED"})
 
 
-router = APIRouter(prefix="/monitoring", dependencies=[monitoring_permission("READ"), Depends(require_monitoring)])
+router = APIRouter(prefix="/monitoring", dependencies=[monitoring_permission("READ")])
+live_router = APIRouter(dependencies=[Depends(require_monitoring)])
 
 Period = Literal["1h", "6h", "24h", "7d", "30d"]
 LogPeriod = Literal["15m", "1h", "6h", "24h", "7d", "30d"]
@@ -54,6 +57,37 @@ def authorization(request: Request):
 
 def scope(request: Request, permission="READ"):
     return (permission, *request.state.monitoring_scope)
+
+
+def frozen_view(name):
+    def decorate(load):
+        @wraps(load)
+        async def read(request: Request):
+            if "demoScenario" in request.query_params:
+                return await load(request)
+            enabled, generation = control_state(settings)
+            if not enabled:
+                saved = await asyncio.to_thread(snapshot_view, settings, name)
+                if saved is not None:
+                    return saved
+                if name in {"services", "observability", "alerts"}:
+                    overview_snapshot = await asyncio.to_thread(snapshot_view, settings, "overview")
+                    if overview_snapshot and (overview_snapshot.get("data") or {}).get(name) is not None:
+                        return {**overview_snapshot, "data": overview_snapshot["data"][name]}
+                return response(None, (), status="NO_DATA")
+            result = await load(request)
+            if result.get("data") is not None and not result.get("isStale"):
+                await asyncio.to_thread(save_snapshot_view, settings, name, result, generation)
+            return result
+        return read
+    return decorate
+
+
+async def performance_data(request, period, service_id=None, start=None, end=None):
+    paused_at = monitoring_paused_at(settings)
+    resources = await asyncio.to_thread(snapshot_view, settings, "services") if paused_at is not None else None
+    return await service.performance(sources(request), period, service_id, start, end,
+                                     at=paused_at, resource_snapshot=resources)
 
 
 async def demo_data(request, operation, *args):
@@ -83,6 +117,7 @@ async def demo_availability(request: Request):
 
 
 @router.get("/overview")
+@frozen_view("overview")
 async def overview(request: Request):
     demo = await demo_data(request, "overview")
     if demo is not None:
@@ -102,6 +137,8 @@ async def overview(request: Request):
 
 @router.get("/issue-count")
 async def issue_count(request: Request):
+    if not monitoring_enabled(settings):
+        return {"count": 0}
     clients = sources(request)
     inventory, stack, active = await asyncio.gather(
         service.services(clients), service.observability(clients),
@@ -114,7 +151,7 @@ async def issue_count(request: Request):
     return {"count": len(issues)}
 
 
-@router.post("/refresh")
+@live_router.post("/refresh")
 async def refresh(request: Request):
     clients = sources(request)
     if not await clients.aggregate.manual_refresh():
@@ -124,6 +161,7 @@ async def refresh(request: Request):
 
 
 @router.get("/observability")
+@frozen_view("observability")
 async def observability(request: Request):
     demo = await demo_data(request, "rows", "obs")
     if demo is not None:
@@ -136,10 +174,11 @@ async def uptime(request: Request, range: Period = "24h"):
     demo = await demo_data(request, "uptime", range)
     if demo is not None:
         return demo
-    return await service.uptime(sources(request), range)
+    return await service.uptime(sources(request), range, at=monitoring_paused_at(settings))
 
 
 @router.get("/services")
+@frozen_view("services")
 async def list_services(request: Request):
     demo = await demo_data(request, "rows", "services")
     if demo is not None:
@@ -150,8 +189,10 @@ async def list_services(request: Request):
 @router.get("/services/{service_id}")
 async def get_service(request: Request, service_id: Service):
     result = await list_services(request)
-    row = next((item for item in result["data"] if item["id"] == service_id), None)
+    row = next((item for item in (result["data"] or []) if item["id"] == service_id), None)
     if row is None:
+        if not monitoring_enabled(settings) and "demoScenario" not in request.query_params:
+            return response(None, (), status="NO_DATA")
         raise HTTPException(404, detail={"code": "UNKNOWN_SERVICE"})
     return {**result, "data": row}
 
@@ -161,7 +202,7 @@ async def service_metrics(request: Request, service_id: Service, range: Period =
     demo = await demo_data(request, "performance", range, service_id)
     if demo is not None:
         return demo
-    return await service.performance(sources(request), range, service_id)
+    return await performance_data(request, range, service_id)
 
 
 @router.get("/services/{service_id}/history")
@@ -169,7 +210,7 @@ async def service_history(request: Request, service_id: Service, range: Period =
     demo = await demo_data(request, "uptime", range, service_id)
     if demo is not None:
         return demo
-    return await service.uptime(sources(request), range, service_id)
+    return await service.uptime(sources(request), range, service_id, at=monitoring_paused_at(settings))
 
 
 @router.get("/performance")
@@ -180,7 +221,7 @@ async def performance(request: Request, range: Period = "24h", service_id: Servi
         demo = await demo_data(request, "performance", range, service_id, start, end)
         if demo is not None:
             return demo
-        return await service.performance(sources(request), range, service_id, start, end)
+        return await performance_data(request, range, service_id, start, end)
     except ValueError as exc:
         raise HTTPException(422, detail={"code": "INVALID_METRIC_RANGE", "message": str(exc)}) from exc
 
@@ -190,7 +231,7 @@ async def endpoints(request: Request, range: Period = "24h", service_id: Service
     demo = await demo_data(request, "endpoints", service_id)
     if demo is not None:
         return demo
-    return await service.slow_endpoints(sources(request), range, service_id)
+    return await service.slow_endpoints(sources(request), range, service_id, end=monitoring_paused_at(settings))
 
 
 class LogFilters:
@@ -215,8 +256,18 @@ class LogFilters:
         self.period, self.start, self.end, self.limit, self.cursor = range, start, end, limit, cursor
 
 
+def historical_log_filters(request: Request, filters: Annotated[LogFilters, Depends()]):
+    if "demoScenario" not in request.query_params:
+        paused_at = monitoring_paused_at(settings)
+        if paused_at is not None and (
+            filters.end is None or (filters.end.tzinfo is not None and filters.end > paused_at)
+        ):
+            filters.end = paused_at
+    return filters
+
+
 @router.get("/logs", dependencies=[monitoring_permission("LOG_READ")])
-async def search_logs(request: Request, filters: Annotated[LogFilters, Depends()]):
+async def search_logs(request: Request, filters: Annotated[LogFilters, Depends(historical_log_filters)]):
     try:
         demo = await demo_data(request, "log_page", filters)
         if demo is not None:
@@ -227,7 +278,7 @@ async def search_logs(request: Request, filters: Annotated[LogFilters, Depends()
 
 
 @router.get("/logs/statistics", dependencies=[monitoring_permission("LOG_READ")])
-async def log_statistics(request: Request, filters: Annotated[LogFilters, Depends()]):
+async def log_statistics(request: Request, filters: Annotated[LogFilters, Depends(historical_log_filters)]):
     try:
         demo = await demo_data(request, "log_statistics", filters)
         if demo is not None:
@@ -239,13 +290,13 @@ async def log_statistics(request: Request, filters: Annotated[LogFilters, Depend
 
 
 @router.get("/logs/correlation/{correlation_id}", dependencies=[monitoring_permission("LOG_READ")])
-async def correlated_logs(request: Request, filters: Annotated[LogFilters, Depends()], correlation_id: Identifier):
+async def correlated_logs(request: Request, filters: Annotated[LogFilters, Depends(historical_log_filters)], correlation_id: Identifier):
     filters.correlation = correlation_id
     return await search_logs(request, filters)
 
 
 @router.get("/logs/export", dependencies=[monitoring_permission("LOG_READ"), monitoring_permission("LOG_EXPORT")])
-async def export_logs(request: Request, filters: Annotated[LogFilters, Depends()]):
+async def export_logs(request: Request, filters: Annotated[LogFilters, Depends(historical_log_filters)]):
     filters.limit = min(filters.limit, 500)
     result = await search_logs(request, filters)
     if result["data"] is None:
@@ -266,6 +317,7 @@ class CheckDomain(BaseModel):
 
 
 @router.get("/ssl")
+@frozen_view("ssl")
 async def ssl_status(request: Request):
     demo = await demo_data(request, "ssl")
     if demo is not None:
@@ -273,7 +325,7 @@ async def ssl_status(request: Request):
     return await request.app.state.monitoring_certificates.current()
 
 
-@router.post("/ssl/check")
+@live_router.post("/ssl/check")
 async def check_ssl(request: Request, data: CheckDomain):
     try:
         demo = await demo_data(request, "mutate", "ssl", data.domain)
@@ -289,7 +341,7 @@ async def ssl_history(request: Request, range: Period = "7d"):
     demo = await demo_data(request, "ssl", range)
     if demo is not None:
         return demo
-    return await request.app.state.monitoring_certificates.history(range)
+    return await request.app.state.monitoring_certificates.history(range, at=monitoring_paused_at(settings))
 
 
 def payload(result, status):
@@ -312,6 +364,7 @@ async def write_rule(request, method, data=None, rule_id=None):
 
 
 @router.get("/alert-rules")
+@frozen_view("alert-rules")
 async def alert_rules(request: Request):
     demo = await demo_data(request, "rows", "rules")
     if demo is not None:
@@ -319,17 +372,17 @@ async def alert_rules(request: Request):
     return await alerts.list_rules(sources(request))
 
 
-@router.post("/alert-rules", dependencies=[monitoring_permission("RULE_WRITE")])
+@live_router.post("/alert-rules", dependencies=[monitoring_permission("RULE_WRITE")])
 async def create_alert_rule(request: Request, data: alerts.RuleInput):
     return await write_rule(request, "POST", data)
 
 
-@router.put("/alert-rules/{rule_id}", dependencies=[monitoring_permission("RULE_WRITE")])
+@live_router.put("/alert-rules/{rule_id}", dependencies=[monitoring_permission("RULE_WRITE")])
 async def update_alert_rule(request: Request, rule_id: Identifier, data: alerts.RuleInput):
     return await write_rule(request, "PUT", data, rule_id)
 
 
-@router.delete("/alert-rules/{rule_id}", dependencies=[monitoring_permission("RULE_WRITE")])
+@live_router.delete("/alert-rules/{rule_id}", dependencies=[monitoring_permission("RULE_WRITE")])
 async def delete_alert_rule(request: Request, rule_id: Identifier):
     return await write_rule(request, "DELETE", rule_id=rule_id)
 
@@ -340,6 +393,7 @@ async def _notification(request, path, method="GET", body=None):
 
 
 @router.get("/alerts")
+@frozen_view("alerts")
 async def active_alerts(request: Request):
     demo = await demo_data(request, "active")
     if demo is not None:
@@ -348,6 +402,7 @@ async def active_alerts(request: Request):
 
 
 @router.get("/alerts/history")
+@frozen_view("alerts/history")
 async def alert_history(request: Request):
     demo = await demo_data(request, "rows", "alerts")
     if demo is not None:
@@ -355,7 +410,7 @@ async def alert_history(request: Request):
     return await _notification(request, "/alerts/history")
 
 
-@router.post("/alerts/{alert_id}/acknowledge", dependencies=[monitoring_permission("ALERT_ACK")])
+@live_router.post("/alerts/{alert_id}/acknowledge", dependencies=[monitoring_permission("ALERT_ACK")])
 async def acknowledge(request: Request, alert_id: Identifier):
     demo = await demo_data(request, "mutate", "ack", None, alert_id)
     if demo is not None:
@@ -378,6 +433,7 @@ class TestChannel(BaseModel):
 
 
 @router.get("/alert-channels")
+@frozen_view("alert-channels")
 async def alert_channels(request: Request):
     demo = await demo_data(request, "rows", "channels")
     if demo is not None:
@@ -385,7 +441,7 @@ async def alert_channels(request: Request):
     return await _notification(request, "/alert-channels")
 
 
-@router.put("/alert-channels", dependencies=[monitoring_permission("CHANNEL_WRITE")])
+@live_router.put("/alert-channels", dependencies=[monitoring_permission("CHANNEL_WRITE")])
 async def update_channels(request: Request, data: Channels):
     demo = await demo_data(request, "mutate", "channels", [channel.model_dump() for channel in data.channels])
     if demo is not None:
@@ -393,7 +449,7 @@ async def update_channels(request: Request, data: Channels):
     return await _notification(request, "/alert-channels", "PUT", data.model_dump())
 
 
-@router.post("/alert-channels/test", dependencies=[monitoring_permission("SEND_TEST")])
+@live_router.post("/alert-channels/test", dependencies=[monitoring_permission("SEND_TEST")])
 async def test_channel(request: Request, data: TestChannel):
     demo = await demo_data(request, "mutate", "test", None, data.channelId)
     if demo is not None:
@@ -402,8 +458,12 @@ async def test_channel(request: Request, data: TestChannel):
 
 
 @router.get("/alert-deliveries")
+@frozen_view("alert-deliveries")
 async def deliveries(request: Request):
     demo = await demo_data(request, "rows", "deliveries")
     if demo is not None:
         return demo
     return await alerts.deliveries(sources(request), authorization(request), scope=scope(request))
+
+
+router.include_router(live_router)

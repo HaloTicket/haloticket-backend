@@ -57,15 +57,17 @@ PROBES = 'probe_success{service!="",domain="",probe_role!="delivery-health"}'
 PROBE_DURATION = 'probe_duration_seconds{service!="",domain="",probe_role!="delivery-health"}'
 
 
-def window(period):
+def window(period, at=None):
     seconds, step = RANGES[period]
-    end = datetime.fromtimestamp(int(datetime.now(timezone.utc).timestamp()) // step * step, timezone.utc)
+    end = datetime.fromtimestamp(int((at or datetime.now(timezone.utc)).timestamp()) // step * step, timezone.utc)
     return end - timedelta(seconds=seconds), end, step
 
 
-def performance_window(period, start, end):
+def performance_window(period, start, end, at=None):
     if start is None and end is None:
-        return window(period)
+        return window(period, at)
+    if at is not None and end is not None and end.tzinfo is not None:
+        end = min(end, at)
     if (start is None or end is None or not start.tzinfo or not end.tzinfo
             or not timedelta(minutes=1) <= end - start <= timedelta(days=30)
             or end > datetime.now(timezone.utc) + timedelta(minutes=1)):
@@ -253,13 +255,13 @@ async def _overview(sources, certificates, active_alerts, log_statistics):
     return {**inventory, "data": data, "warnings": warnings, "status": status, "isStale": stale}
 
 
-def _uptime_ttl(period, service=None, *, sla=False):
+def _uptime_ttl(period, service=None, *, sla=False, at=None):
     return "sla" if sla else "chart_long" if period in {"7d", "30d"} else "chart_short"
 
 
 @cached(_uptime_ttl, group="uptime")
-async def uptime(sources, period, service=None, *, sla=False):
-    start, end, step = window(period)
+async def uptime(sources, period, service=None, *, sla=False, at=None):
+    start, end, step = window(period, at)
     duration = f"{step}s"
     cadence = 15
     required = {service_id(service)} if service else ESSENTIAL
@@ -396,8 +398,8 @@ async def slow_endpoints(sources, period, service, end=None):
 
 
 @cached("performance")
-async def performance(sources, period, service=None, start=None, end=None):
-    start, end, step = performance_window(period, start, end)
+async def performance(sources, period, service=None, start=None, end=None, *, at=None, resource_snapshot=None):
+    start, end, step = performance_window(period, start, end, at)
     period = f"{int((end - start).total_seconds())}s"
     sample_window = f"{max(300, step * 2)}s"
     expressions = _http_queries(service, sample_window)
@@ -421,18 +423,24 @@ async def performance(sources, period, service=None, start=None, end=None):
         "kafkaMaxConsumerLag": "max(kafka_consumergroup_lag)",
     }
     chart_kind = "chart_long" if (end - start) > timedelta(days=1) else "chart_short"
+
+    async def resources():
+        if at is not None:
+            return resource_snapshot or response([], (), status="NO_DATA")
+        return await services(sources)
+
     chart, endpoints, resource_data, jvm_readings, extra_readings = await asyncio.gather(
         remember(sources, chart_kind, ("performance", "prometheus", start, end, step, service),
                  lambda: _performance_chart(sources, expressions, buckets, start, end, step), group="performance"),
         slow_endpoints(sources, period, service, end),
-        services(sources),
+        resources(),
         asyncio.gather(*(sources.prom(query, at=end) for query in jvm_expressions.values())),
         asyncio.gather(*(sources.prom(query, at=end) for query in infrastructure.values())),
     )
     jvm = {name: scalar(reading) for name, reading in zip(jvm_expressions, jvm_readings)}
     data = {
         **chart["data"],
-        "resources": [row for row in resource_data["data"] if not service or row["id"] == service],
+        "resources": [row for row in (resource_data["data"] or []) if not service or row["id"] == service],
         "jvm": jvm, "endpoints": endpoints["data"],
         "infrastructure": {name: scalar(reading) for name, reading in zip(infrastructure, extra_readings)},
     }

@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from threading import Lock
 from time import time
 from uuid import uuid4
 
@@ -27,6 +28,12 @@ REQUEST_TTL_SECONDS = 30
 LEASE_SECONDS = 100
 COOLDOWN_SECONDS = 60
 RETENTION_SECONDS = 24 * 60 * 60
+MAX_SNAPSHOT_BYTES = 2 * 1024 * 1024
+SNAPSHOT_VIEWS = frozenset({
+    "overview", "observability", "services", "ssl", "alert-rules", "alerts",
+    "alerts/history", "alert-channels", "alert-deliveries", "system-logs",
+})
+_snapshot_lock = Lock()
 RUNNER_API_PREFIX = "/api/internal/monitoring-runner"
 _RUNNER_TOKEN = re.compile(r"[A-Za-z0-9_-]{43,128}")
 
@@ -47,44 +54,103 @@ def _control_path(settings):
     return Path(configured) if configured else Path(settings.monitoring_demo_db_path).with_name("monitoring-control.json")
 
 
-def control_state(settings):
+def _control_record(settings):
     if not settings.monitoring_enabled:
-        return False, "deployment-disabled"
+        return False, "deployment-disabled", None
     try:
-        state = json.loads(_control_path(settings).read_text(encoding="utf-8"))
-        if type(state["enabled"]) is not bool or not isinstance(state["generation"], str) or not state["generation"]:
-            raise ValueError("Invalid monitoring control file")
-        return state["enabled"], state["generation"]
+        with _control_path(settings).open(encoding="utf-8") as stream:
+            state = json.load(stream)
+            enabled, generation = state["enabled"], state["generation"]
+            if type(enabled) is not bool or not isinstance(generation, str) or not generation:
+                raise ValueError("Invalid monitoring control file")
+            if enabled:
+                return True, generation, None
+            paused_at = state.get("pausedAt")
+            timestamp = datetime.fromisoformat(paused_at) if paused_at is not None else None
+            if timestamp is None or timestamp.tzinfo is None:
+                # File cũ chỉ lưu cờ bật/tắt. Dùng thời điểm ghi file làm mốc lịch sử.
+                timestamp = datetime.fromtimestamp(os.fstat(stream.fileno()).st_mtime, timezone.utc)
+            return False, generation, timestamp
     except FileNotFoundError:
-        return True, "default"
+        return True, "default", None
     except (OSError, ValueError, TypeError, KeyError):
-        return False, "unavailable"
+        return False, "unavailable", None
+
+
+def control_state(settings):
+    enabled, generation, _ = _control_record(settings)
+    return enabled, generation
 
 
 def monitoring_enabled(settings):
     return control_state(settings)[0]
 
 
-def set_monitoring_enabled(settings, enabled):
-    if not settings.monitoring_enabled:
-        raise OperationError(409, "MONITORING_DEPLOYMENT_DISABLED")
-    current, generation = control_state(settings)
-    if current == enabled and generation != "unavailable":
-        return False
-    path = _control_path(settings)
+def monitoring_paused_at(settings):
+    return _control_record(settings)[2]
+
+
+def _snapshot_path(settings, name):
+    return _control_path(settings).with_suffix(".snapshots") / (name.replace("/", "-") + ".json")
+
+
+def snapshot_view(settings, name):
+    if name not in SNAPSHOT_VIEWS:
+        return None
+    try:
+        with _snapshot_path(settings, name).open("rb") as stream:
+            content = stream.read(MAX_SNAPSHOT_BYTES + 1)
+        if len(content) > MAX_SNAPSHOT_BYTES:
+            return None
+        saved = json.loads(content)
+        return saved if isinstance(saved, dict) else None
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def save_snapshot_view(settings, name, data, generation):
+    if name not in SNAPSHOT_VIEWS:
+        return
+    try:
+        packed = json.dumps(data, ensure_ascii=False, allow_nan=False)
+        if len(packed.encode("utf-8")) > MAX_SNAPSHOT_BYTES:
+            return
+        with _snapshot_lock:
+            if control_state(settings) == (True, generation):
+                _write_atomic(_snapshot_path(settings, name), packed)
+    except (OSError, TypeError, ValueError):
+        # Không chặn trang giám sát trực tiếp nếu không ghi được kết quả để xem lại.
+        return
+
+
+def _write_atomic(path, content):
     temporary = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         # Đổi tên nguyên tử để tiến trình khác luôn đọc được một trạng thái hoàn chỉnh.
         with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
             temporary = Path(stream.name)
-            json.dump({"enabled": enabled, "generation": uuid4().hex}, stream)
+            stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
         temporary.replace(path)
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
+
+
+def set_monitoring_enabled(settings, enabled):
+    if not settings.monitoring_enabled:
+        raise OperationError(409, "MONITORING_DEPLOYMENT_DISABLED")
+    with _snapshot_lock:
+        current, generation = control_state(settings)
+        if current == enabled and generation != "unavailable":
+            return False
+        _write_atomic(_control_path(settings), json.dumps({
+            "enabled": enabled, "generation": uuid4().hex,
+            "pausedAt": None if enabled else datetime.now(timezone.utc).isoformat(),
+        }))
     return True
 
 

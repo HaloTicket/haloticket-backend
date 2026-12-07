@@ -200,9 +200,11 @@ Monitoring uses the current platform-admin access check. To apply narrower grant
 - Khi nguồn giám sát gặp lỗi, API có thể trả bản gần nhất và đánh dấu dữ liệu cũ. Tuổi dữ liệu lưu tạm
   sau TTL tối đa bằng giá trị nhỏ hơn giữa ba lần TTL của nhóm và `MONITORING_CACHE_STALE_SECONDS`.
   Nút **Kiểm tra ngay** làm mới cache theo giới hạn một lần mỗi 5 giây trên mỗi tiến trình API.
-- Trạng thái bật/tắt được lưu trên volume của AI Assistant và áp dụng cho Monitoring API.
+- Trạng thái bật/tắt và kết quả đã đọc được giữ trên volume của AI Assistant. Khi tắt, cả sáu tab vẫn xem được.
+  Danh sách dịch vụ, chứng chỉ và cảnh báo dùng kết quả đã lưu từ lần cập nhật trước. Thao tác tắt không thu thập thêm.
+  Biểu đồ và nhật ký chỉ đọc lịch sử đến mốc tắt, trong phạm vi dữ liệu còn lưu ở Prometheus và Loki.
   Đặt `MONITORING_ENABLED=true` để cho phép thay đổi từ Admin. Cấp thêm `MONITORING_OPERATE` khi bật
-  phân quyền chi tiết. Prometheus, Loki, Grafana và các trình thu thập vẫn chạy độc lập.
+  phân quyền chi tiết. Công tắc này không thay đổi trạng thái container PLG.
 
 Muốn dùng **Tắt dịch vụ** và **Khởi động lại**, đặt cùng một `MONITORING_RUNNER_TOKEN` ngẫu nhiên (43 đến 128 ký tự
 URL-safe) trong cấu hình Compose và biến môi trường của tài khoản máy chủ chạy runner. Đặt
