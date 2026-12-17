@@ -65,6 +65,35 @@ public class BookingServiceImpl implements BookingService {
     private final OrderLimitValidator orderLimitValidator;
     private final OrderShapeValidator orderShapeValidator;
 
+    static void validateSaleWindow(BookingCreateRequest request, EventResponse event, LocalDateTime now) {
+        EventShowtimeDto show = event.getShowtimes() == null ? null : event.getShowtimes().stream()
+                .filter(s -> s.getId() != null && s.getId().equals(request.getShowtimeId())).findFirst().orElse(null);
+        if (show == null && event.getShowtimes() != null && !event.getShowtimes().isEmpty()) {
+            if (request.getShowtimeId() == null && event.getShowtimes().size() == 1) show = event.getShowtimes().get(0);
+            else throw new ResponseStatusException(HttpStatus.CONFLICT, "INVALID_SHOWTIME");
+        }
+        var start = show != null && show.getSaleStartTime() != null ? show.getSaleStartTime() : event.getTicketSaleStartDate();
+        var end = show != null && show.getSaleEndTime() != null ? show.getSaleEndTime() : event.getTicketSaleEndDate();
+        checkDates(start, end, now);
+        if (event.getTicketsSync() != null && "UNAVAILABLE".equals(event.getTicketsSync().status()))
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "TICKET_SERVICE_UNAVAILABLE");
+        if (event.getTickets() == null) return;
+        for (var item : request.getItems()) {
+            var tier = event.getTickets().stream().filter(t -> t.id() != null && t.id().equals(item.getTicketTypeId()))
+                    .findFirst().orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT, "INVALID_TICKET_TYPE"));
+            if (tier.showtimeId() != null && (show == null || !tier.showtimeId().equals(show.getId())))
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "INVALID_SHOWTIME");
+            checkDates(tier.startSaleDate(), tier.endSaleDate(), now);
+        }
+    }
+
+    private static void checkDates(LocalDateTime start, LocalDateTime end, LocalDateTime now) {
+        if (start != null && now.isBefore(start))
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "SHOWTIME_SALE_NOT_STARTED");
+        if (end != null && !now.isBefore(end))
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "SHOWTIME_SALE_ENDED");
+    }
+
     /**
      * Tạo đơn đặt vé: kiểm tra hình dạng và giới hạn số vé, kiểm tra thời gian mở bán của suất chiếu, kiểm tra ghế trong Redis (có khóa phân tán Redisson),
      * tính tiền và áp voucher, lưu đơn {@code PENDING} hết hạn sau 15 phút, giữ tồn kho vé vào cổng tự do, giữ ghế trong Redis và ghi sự kiện outbox {@code BOOKING_CREATED}.
@@ -92,30 +121,13 @@ public class BookingServiceImpl implements BookingService {
         if (eventResp.isOrganizerSalesPaused()) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "EVENT_SALES_PAUSED");
         }
+        validateSaleWindow(request, eventResp, LocalDateTime.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh")));
 
         // 1. lấy khóa phân tán Redisson theo sự kiện
         String lockKey = "lock:event:" + eventId + ":booking";
         RLock lock = redissonClient.getLock(lockKey);
 
         try {
-            // kiểm tra thời gian mở bán của suất chiếu
-            if (request.getShowtimeId() != null) {
-                if (eventResp.getShowtimes() != null) {
-                    EventShowtimeDto showtime = eventResp.getShowtimes().stream()
-                            .filter(st -> request.getShowtimeId().equals(st.getId()))
-                            .findFirst().orElse(null);
-                    if (showtime != null) {
-                        LocalDateTime now = LocalDateTime.now();
-                        if (showtime.getSaleStartTime() != null && now.isBefore(showtime.getSaleStartTime())) {
-                            throw new ResponseStatusException(HttpStatus.CONFLICT, "SHOWTIME_SALE_NOT_STARTED");
-                        }
-                        if (showtime.getSaleEndTime() != null && now.isAfter(showtime.getSaleEndTime())) {
-                            throw new ResponseStatusException(HttpStatus.CONFLICT, "SHOWTIME_SALE_ENDED");
-                        }
-                    }
-                }
-            }
-
             // chờ tối đa 3 giây để lấy khóa, tự nhả sau 5 giây để tránh
             // deadlock
             boolean stockOnlyOrder = gaPlan.hasGa() && !gaPlan.hasSeats();
