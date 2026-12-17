@@ -505,15 +505,8 @@ jobs:
 
             ensure_notification_storage() {
               local local_mongo
-              local_mongo="$(docker compose config --format json notification-service | python3 -c '
-            import json, sys
-            from urllib.parse import urlsplit
-
-            uri = json.load(sys.stdin)["services"]["notification-service"]["environment"]["NOTIFICATION_MONGODB_URI"]
-            hosts = urlsplit(uri).netloc.rsplit("@", 1)[-1].split(",")
-            local_hosts = {host.split(":", 1)[0].lower() for host in hosts}
-            print("yes" if uri.startswith("mongodb://") and "mongodb" in local_hosts else "no")
-            ' 2>/dev/null)" || { echo "notification-service: could not resolve MongoDB configuration"; return 1; }
+              # script_stop injects shell checks between lines, including inside multiline Python.
+              local_mongo="$(docker compose config --format json notification-service | python3 notification-service/scripts/uses_compose_mongo.py)" || { echo "notification-service: could not resolve MongoDB configuration"; return 1; }
               if [ "$local_mongo" = "yes" ]; then
                 echo "notification-service: waiting for Compose MongoDB"
                 docker compose up -d --no-deps --no-recreate --wait --wait-timeout 120 mongodb || {
