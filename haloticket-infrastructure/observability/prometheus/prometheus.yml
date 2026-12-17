@@ -14,7 +14,8 @@ rule_files:
 scrape_configs:
   - job_name: haloticket-spring-services
     metrics_path: /actuator/prometheus
-    sample_limit: 5000
+    # Histogram của API Gateway đã vượt 5.000 mẫu mỗi lần thu thập.
+    sample_limit: 8000
     static_configs:
       - targets: ["discovery-server:9091"]
         labels: { service: discovery-server, service_kind: gateway-discovery }

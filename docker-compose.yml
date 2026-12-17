@@ -321,7 +321,7 @@ services:
 
   event-service:
     <<: *runtime
-    mem_limit: ${EVENT_MEMORY_LIMIT:-300m}
+    mem_limit: ${EVENT_MEMORY_LIMIT:-768m}
     container_name: haloticket-event-service
     image: ${DOCKERHUB_USERNAME:-haloticket}/haloticket-event-service:${IMAGE_TAG:-latest}
     build:
@@ -332,6 +332,7 @@ services:
     ports: ["${SERVICE_BIND_ADDRESS:-127.0.0.1}:${EVENT_SERVICE_PORT:-8082}:8082"]
     environment:
       <<: [*environment, *event-scope]
+      JDK_JAVA_OPTIONS: "${EVENT_JAVA_OPTIONS:--Xmx320m}"
       SERVER_PORT: "8082"
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/event_db
       EVENT_MONGODB_URI: ${EVENT_MONGODB_URI:-mongodb://mongodb:27017/${EVENT_MONGODB_DATABASE:-haloticket_interactions}?replicaSet=${MONGO_REPLICA_SET:-haloticket}}

@@ -473,7 +473,7 @@ python haloticket-infrastructure/observability/local_traffic.py --local --second
 
 Script giới hạn 5 yêu cầu/giây, một yêu cầu đồng thời, tối đa 120 giây và có thể dừng bằng Ctrl+C.
 - **Prometheus Jobs**:
-  - `haloticket-spring-services`: scrapes `http://<service>:9091/actuator/prometheus` for all 10 Java services with canonical `service` and `service_kind` labels (`sample_limit: 5000`).
+  - `haloticket-spring-services`: scrapes `http://<service>:9091/actuator/prometheus` for all 10 Java services with canonical `service` and `service_kind` labels (`sample_limit: 8000`).
   - `haloticket-ai-assistant`: scrapes `http://ai-assistant-service:8089/metrics` (`service=ai-assistant-service`).
   - `haloticket-keycloak`: scrapes `http://keycloak:8080/metrics` (`service=keycloak`).
   - `haloticket-observability` & `haloticket-infra-exporters`: scrapes PLG internals and optional exporters.
