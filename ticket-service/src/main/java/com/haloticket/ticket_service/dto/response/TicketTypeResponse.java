@@ -12,6 +12,8 @@ public class TicketTypeResponse {
     private String id;
     private String eventId;
     private String showtimeId;
+    private java.time.LocalDateTime startSaleDate;
+    private java.time.LocalDateTime endSaleDate;
     private String name;
     private Double price;
     private Boolean isFree;
