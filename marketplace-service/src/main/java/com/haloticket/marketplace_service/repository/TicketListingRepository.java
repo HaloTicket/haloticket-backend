@@ -66,9 +66,10 @@ public interface TicketListingRepository extends JpaRepository<TicketListing,Str
      * @param now mốc thời gian hiện tại
      * @return danh sách tóm tắt sự kiện
      */
-    @Query("select new com.haloticket.marketplace_service.dto.ResaleEventSummary(l.eventId, count(l), min(l.price)) " +
+    @Query("select new com.haloticket.marketplace_service.dto.ResaleEventSummary(l.eventId, count(l), min(l.price), sum(l.quantity), min(l.publishedAt), max(l.publishedAt)) " +
             "from TicketListing l where l.status = :status and l.publishedAt is not null and (l.expiresAt is null or l.expiresAt > :now) " +
-            "group by l.eventId order by min(l.price) asc")
+            "and l.eventId is not null and l.quantity > 0 " +
+            "group by l.eventId order by min(l.price) asc, l.eventId asc")
     List<ResaleEventSummary> summarizePublicEvents(@Param("status") ListingStatus status, @Param("now") java.time.Instant now);
     /**
      * Lấy các tin đang ở trạng thái cho trước mà thời hạn giữ chỗ đã qua (dùng để giải phóng giữ chỗ quá hạn).
