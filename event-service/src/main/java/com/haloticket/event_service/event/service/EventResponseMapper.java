@@ -202,6 +202,8 @@ public class EventResponseMapper {
                 .eventStatus(event.getEventStatus())
                 .startTime(event.getStartTime())
                 .endTime(event.getEndTime())
+                .ticketSaleStartDate(event.getSaleStartTime())
+                .ticketSaleEndDate(event.getSaleEndTime())
                 .categoryId(event.getCategory() != null ? event.getCategory().getId() : null)
                 .categoryName(event.getCategory() != null ? event.getCategory().getName() : null)
                 .eventApprovalStatus(

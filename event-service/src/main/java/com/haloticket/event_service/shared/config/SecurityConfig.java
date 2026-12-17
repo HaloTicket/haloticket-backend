@@ -105,7 +105,7 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.PUT, ADMIN_WRITE_PATHS).hasRole("ADMIN")
                         .requestMatchers(HttpMethod.PATCH, ADMIN_WRITE_PATHS).hasRole("ADMIN")
                         .requestMatchers(HttpMethod.DELETE, ADMIN_WRITE_PATHS).hasRole("ADMIN")
-                        .requestMatchers(HttpMethod.GET, "/api/events/*/review-eligibility").authenticated()
+                        .requestMatchers(HttpMethod.GET, "/api/events/*/review-eligibility", "/api/events/*/sale-reminder").authenticated()
                         .requestMatchers(HttpMethod.GET, "/api/events/**").permitAll()
                         // Hồ sơ công khai Ban tổ chức (đọc) và quản lý Ban tổ chức (đã đăng nhập)
                         .requestMatchers("/api/organizers/*/follow").authenticated()

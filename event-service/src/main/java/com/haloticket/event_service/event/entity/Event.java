@@ -91,6 +91,7 @@ public class Event {
     private EventCategory category;
 
     @ManyToMany
+    @org.hibernate.annotations.BatchSize(size = 100)
     @JoinTable(
             name = "event_organizer_mapping",
             joinColumns = @JoinColumn(name = "event_id"),

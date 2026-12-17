@@ -4,6 +4,7 @@ import com.haloticket.ticket_service.enums.TicketTypeStatus;
 import jakarta.persistence.*;
 import lombok.*;
 import java.time.LocalDateTime;
+import java.util.List;
 
 /** Loại vé của một sự kiện hoặc suất diễn (bảng {@code ticket_types}): giá, số lượng, giới hạn mua mỗi đơn và trạng thái bán. */
 @Entity
@@ -14,6 +15,17 @@ import java.time.LocalDateTime;
 @AllArgsConstructor
 @Builder
 public class TicketType {
+    public boolean hasShowtime() {
+        return showtimeId != null && !showtimeId.isBlank();
+    }
+
+    // Only use legacy event-wide tiers if there are no visible show-specific tiers.
+    public static List<TicketType> visibleForEvent(List<TicketType> rows) {
+        var visible = rows.stream().filter(t -> t.ticketTypeStatus != TicketTypeStatus.HIDDEN).toList();
+        return visible.stream().anyMatch(TicketType::hasShowtime)
+            ? visible.stream().filter(TicketType::hasShowtime).toList() : visible;
+    }
+
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)
     private String id;
@@ -23,6 +35,9 @@ public class TicketType {
 
     @Column(name = "showtime_id")
     private String showtimeId;
+
+    private LocalDateTime startSaleDate;
+    private LocalDateTime endSaleDate;
 
     @Column(nullable = false)
     private String name;

@@ -19,6 +19,7 @@ public interface TicketTypeRepository extends JpaRepository<TicketType, String> 
 
     /** Các loại vé của một sự kiện. */
     List<TicketType> findByEventId(String eventId);
+    List<TicketType> findByEventIdIn(List<String> ids);
     /** Các loại vé của một suất diễn. */
     List<TicketType> findByShowtimeId(String showtimeId);
     /** Các loại vé của sự kiện thuộc một suất diễn. */
