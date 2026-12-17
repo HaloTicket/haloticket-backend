@@ -14,4 +14,10 @@ public class EventResponse {
     private String address;
     private LocalDateTime startTime;
     private List<EventShowtimeDto> showtimes;
+    private LocalDateTime ticketSaleStartDate;
+    private LocalDateTime ticketSaleEndDate;
+    private List<SaleTier> tickets;
+    private TicketsSync ticketsSync;
+    public record TicketsSync(String status) {}
+    public record SaleTier(String id, String showtimeId, LocalDateTime startSaleDate, LocalDateTime endSaleDate) {}
 }

@@ -85,12 +85,12 @@ public class TicketServiceImpl implements TicketService {
         boolean showtimeScoped = showtimeId != null && !showtimeId.isBlank();
 
         List<TicketType> all = ticketTypeRepository.findByEventId(eventId);
-        boolean eventHasShowtimes = all.stream().anyMatch(TicketServiceImpl::hasShowtime);
+        boolean eventHasShowtimes = all.stream().anyMatch(TicketType::hasShowtime);
         // phạm vi = các dòng lần gọi này được phép đụng tới. Đồng bộ cấp sự kiện không bao giờ sửa hay tạo dòng gốc khi
         // sự kiện đã có dòng theo suất diễn; khi đồng bộ theo suất diễn thì chỉ cập nhật các dòng của suất khớp theo id hoặc tên.
         List<TicketType> scope = new ArrayList<>();
         for (TicketType tt : all) {
-            if (showtimeScoped ? showtimeId.equals(tt.getShowtimeId()) : (eventHasShowtimes == hasShowtime(tt))) {
+            if (showtimeScoped ? showtimeId.equals(tt.getShowtimeId()) : (eventHasShowtimes == tt.hasShowtime())) {
                 scope.add(tt);
             }
         }
@@ -208,11 +208,6 @@ public class TicketServiceImpl implements TicketService {
         }
     }
 
-    /** Loại vé có gắn suất diễn hay không (dòng theo suất, không phải dòng gốc). */
-    private static boolean hasShowtime(TicketType tt) {
-        return tt.getShowtimeId() != null && !tt.getShowtimeId().isBlank();
-    }
-
     /** Chuẩn hóa tên để so khớp: bỏ khoảng trắng đầu cuối và viết thường; null thành chuỗi rỗng. */
     private static String normalizeName(String name) {
         return name == null ? "" : name.trim().toLowerCase();
@@ -226,13 +221,7 @@ public class TicketServiceImpl implements TicketService {
 
     /** Các dòng hiển thị cho khách: bỏ dòng bị ẩn; nếu sự kiện có suất diễn thì chỉ lấy dòng theo suất (không lấy dòng gốc không gắn suất), ngược lại lấy dòng gốc. */
     private List<TicketType> visibleRows(String eventId) {
-        List<TicketType> list = ticketTypeRepository.findByEventId(eventId).stream()
-                .filter(tt -> tt.getTicketTypeStatus() != TicketTypeStatus.HIDDEN)
-                .toList();
-        if (list.stream().anyMatch(TicketServiceImpl::hasShowtime)) {
-            return list.stream().filter(TicketServiceImpl::hasShowtime).toList();
-        }
-        return list;
+        return TicketType.visibleForEvent(ticketTypeRepository.findByEventId(eventId));
     }
 
     /**
@@ -367,6 +356,8 @@ public class TicketServiceImpl implements TicketService {
                 .id(entity.getId())
                 .eventId(entity.getEventId())
                 .showtimeId(entity.getShowtimeId())
+                .startSaleDate(entity.getStartSaleDate())
+                .endSaleDate(entity.getEndSaleDate())
                 .name(entity.getName())
                 .price(entity.getPrice())
                 .isFree(entity.getIsFree())

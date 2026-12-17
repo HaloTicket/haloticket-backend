@@ -38,6 +38,8 @@ public class EventResponse {
     private String submittedAt;
     private LocalDateTime startTime;
     private LocalDateTime endTime;
+    private LocalDateTime ticketSaleStartDate;
+    private LocalDateTime ticketSaleEndDate;
     private String categoryId;
     private String categoryName;
     private String locationType;

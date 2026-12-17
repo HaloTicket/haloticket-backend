@@ -42,6 +42,17 @@ class InteractionNotificationListenerTest {
     }
 
     @Test
+    void saleRemindersUseStableIdsAndPublicInbox() throws Exception {
+        for (String type : java.util.List.of("EVENT_SALE_SOON", "EVENT_SALE_OPENED")) {
+            listener.onInteractionNotification(new ConsumerRecord<>("interaction", 0, 7L, "show", """
+                {"notificationEventId":"%s:show:fan","eventType":"%s","recipientUserId":"fan","eventId":"show","eventTitle":"Concert"}
+                """.formatted(type, type)));
+            verify(notificationService).publishDirectEvent(eq(type+":show:fan"), eq("fan"), eq(type),
+                anyString(), org.mockito.ArgumentMatchers.contains("Concert"), anyString(), eq(NotificationVisibility.PUBLIC));
+        }
+    }
+
+    @Test
     void routesCreatorPostAndSaleNotificationsWithTheirPublicTargets() throws Exception {
         listener.onInteractionNotification(new ConsumerRecord<>("interaction", 0, 7L, "post-1", """
                 {"notificationEventId":"creator-post:1","eventType":"FOLLOWED_POST_PUBLISHED","recipientUserId":"fan",

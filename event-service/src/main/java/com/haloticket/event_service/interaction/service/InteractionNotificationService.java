@@ -80,6 +80,16 @@ public class InteractionNotificationService {
         enqueue(key, payload, post.getId());
     }
 
+    public void notifySaleOpening(String userId, String eventId, String title, Instant opensAt, boolean open) {
+        String type = open ? "EVENT_SALE_OPENED" : "EVENT_SALE_SOON";
+        String key = type + ":" + eventId + ":" + userId + ":" + opensAt;
+        var payload = basePayload(key, type, userId);
+        payload.put("eventId", eventId);
+        payload.put("eventTitle", title);
+        payload.put("saleStartsAt", opensAt);
+        enqueue(key, payload, eventId);
+    }
+
     public void notifyFollowedSale(String userId, EventOrganizer profile, Event event, Instant saleStartsAt) {
         if (!hasText(userId) || profile == null || event == null) return;
         String type = "FOLLOWED_EVENT_SALE_UPCOMING";

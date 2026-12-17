@@ -22,6 +22,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.context.WebApplicationContext;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -88,6 +89,33 @@ class AdminTransferApiTest {
                         .queryParam("from", "2026-12-01").queryParam("to", "2026-12-03"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.current.resales").value(0))
                 .andExpect(jsonPath("$.current.gifts").value(0));
+    }
+
+    @Test
+    void publicEventsCountTicketsAndExcludeUnavailableListings() throws Exception {
+        Instant now = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        publicListing("bundle", 3, 350_000, ListingStatus.ACTIVE, now.minusSeconds(60), null);
+        publicListing("single", 1, 300_000, ListingStatus.ACTIVE, now, null);
+        publicListing("expired", 8, 100_000, ListingStatus.ACTIVE, now, now.minusSeconds(1));
+        publicListing("held", 2, 100_000, ListingStatus.RESERVED, now, null);
+        publicListing("draft", 3, 100_000, ListingStatus.ACTIVE, null, null);
+        publicListing("empty", 0, 100_000, ListingStatus.ACTIVE, now, null);
+
+        mvc.perform(get("/api/marketplace/events"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].eventId").value("show"))
+                .andExpect(jsonPath("$[0].activeListings").value(2))
+                .andExpect(jsonPath("$[0].availableTickets").value(4))
+                .andExpect(jsonPath("$[0].firstPublishedAt").value(now.minusSeconds(60).toString()))
+                .andExpect(jsonPath("$[0].lastPublishedAt").value(now.toString()))
+                .andExpect(jsonPath("$[0].minPrice").value(300_000));
+    }
+
+    private void publicListing(String id, int quantity, int price, ListingStatus status,
+                               Instant publishedAt, Instant expiresAt) {
+        listings.saveAndFlush(TicketListing.builder().sellerId("seller").eventId("show").ticketId("ticket-" + id)
+                .sagaId("saga-" + id).status(status).price(BigDecimal.valueOf(price))
+                .quantity(quantity).publishedAt(publishedAt).expiresAt(expiresAt).build());
     }
 
     private void fixture(ListingStatus status, String memberId) {

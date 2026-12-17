@@ -9,6 +9,11 @@ import java.util.List;
 /** Client Feign gọi ticket-service để đồng bộ và đọc loại vé, sơ đồ ghế của sự kiện. Mã 422 được dịch thành {@code TicketSyncRejectedException} qua {@code TicketServiceErrorConfig}. */
 @FeignClient(name = "ticket-service", path = "/api/tickets", configuration = {InternalTokenFeignConfig.class, TicketServiceErrorConfig.class})
 public interface TicketServiceClient {
+    record SaleTier(String eventId, String showtimeId, java.time.LocalDateTime startSaleDate,
+                    java.time.LocalDateTime endSaleDate, Double price, int available) {}
+
+    @PostMapping("/types/sale-windows")
+    List<SaleTier> saleWindows(@RequestBody List<String> eventIds);
 
     /**
      * Đẩy danh sách loại vé của sự kiện (hoặc của một suất diễn) sang ticket-service để đồng bộ.
