@@ -185,6 +185,14 @@ public class InteractionNotificationListener {
                         : "Quản trị viên đã xem xét và đóng báo cáo của bạn.";
                 message = !note.isBlank() ? outcomeText + " Ghi chú: " + note : outcomeText;
             }
+            case "EVENT_SALE_SOON" -> {
+                title = "Sắp mở bán vé";
+                message = safeEventTitle + " sẽ mở bán trong vòng 15 phút tới.";
+            }
+            case "EVENT_SALE_OPENED" -> {
+                title = "Vé đã mở bán";
+                message = safeEventTitle + " đã mở bán. Bạn có thể chọn vé ngay.";
+            }
             case "REVIEW_ELIGIBLE_REMINDER" -> {
                 title = "Chia sẻ trải nghiệm sự kiện của bạn";
                 message = "Sự kiện \"" + safeEventTitle + "\" đã kết thúc. Hãy để lại đánh giá để giúp cộng đồng và Ban tổ chức.";

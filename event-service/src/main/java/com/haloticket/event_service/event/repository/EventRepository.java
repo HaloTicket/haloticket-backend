@@ -43,6 +43,11 @@ public interface EventRepository extends JpaRepository<Event, String>, JpaSpecif
             + "AND (e.isPrivate IS NULL OR e.isPrivate = false)")
     List<Event> findPublicEvents();
 
+    @Query("select distinct e from Event e left join fetch e.showtimes where e.eventStatus in " +
+           "(com.haloticket.event_service.event.model.EventStatus.APPROVED, com.haloticket.event_service.event.model.EventStatus.LIVE) " +
+           "and (e.isPrivate is null or e.isPrivate = false) and (e.endTime is null or e.endTime > :now)")
+    List<Event> findSaleCandidates(@Param("now") java.time.LocalDateTime now);
+
     /** Tìm kiếm có phân trang theo đặc tả; nạp sẵn danh mục để dựng kết quả không phát sinh truy vấn thừa cho từng dòng. */
     @Override
     @EntityGraph(attributePaths = "category")
