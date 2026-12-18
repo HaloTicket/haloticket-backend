@@ -95,14 +95,18 @@ public class EventNotificationSupport {
     }
 
     /** Gửi thông báo từ chối sự kiện kèm lý do, các mục cần sửa và đường dẫn tới trang chỉnh sửa. */
-    void notifyRejection(Event event, String recipientUserId, String reason, String notes, boolean requestChanges) {
+    void notifyRejection(Event event, String recipientUserId, String reason, String notes,
+                         boolean requestChanges, boolean eventUpdate) {
         List<String> flagged = flaggedFieldsOf(notes);
         String where = flagged.isEmpty() ? "" : " Mục cần sửa: "
                 + flagged.stream().map(FLAG_LABELS::get).collect(Collectors.joining(", ")) + ".";
         if (requestChanges) {
+            var variables = eventNotificationVariables(event, flagged);
+            if (eventUpdate) variables.put("eventUpdate", true);
+            else variables.put("link", "/organizer/create-event?id=" + event.getId());
             publish(recipientUserId, "EVENT_CHANGES_REQUESTED", "Hồ sơ sự kiện cần chỉnh sửa",
                     "Hồ sơ sự kiện \"" + event.getTitle() + "\" cần chỉnh sửa. " + shorten(reason, 500) + where,
-                    eventNotificationVariables(event, flagged));
+                    variables);
             return;
         }
         publish(recipientUserId, "EVENT_REJECTED", "Sự kiện đã bị từ chối, xem lý do.",
@@ -150,8 +154,7 @@ public class EventNotificationSupport {
 
         if (kafkaTemplate != null) {
             try {
-                String json = objectMapper.writeValueAsString(payload);
-                kafkaTemplate.send("haloticket.direct.notification.v1", userId, json);
+                kafkaTemplate.send("haloticket.direct.notification.v1", userId, payload);
             } catch (Exception e) {
                 // bỏ qua lỗi, thông báo không được làm hỏng nghiệp vụ chính
             }

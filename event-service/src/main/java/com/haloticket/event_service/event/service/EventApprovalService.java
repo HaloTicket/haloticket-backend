@@ -183,7 +183,8 @@ class EventApprovalService {
         recordDecision(event, requestChanges ? "CHANGES_REQUESTED" : "REJECTED", previous, reason, notes);
         Event saved = eventRepository.save(event);
         String recipient = notificationSupport.recipientOf(saved);
-        notificationSupport.notifyRejection(saved, recipient, reason, notes, requestChanges);
+        notificationSupport.notifyRejection(saved, recipient, reason, notes, requestChanges,
+                previous == EventApprovalStatus.UPDATE_PENDING);
         return responseMapper.toEventResponse(saved);
     }
 

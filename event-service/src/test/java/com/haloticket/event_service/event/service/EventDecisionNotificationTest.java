@@ -116,6 +116,14 @@ class EventDecisionNotificationTest {
     }
 
     @Test
+    void revisionOfAPublishedEventOpensItsManagementEditor() throws Exception {
+        eventRepository.findById("ev1").orElseThrow().setEventApprovalStatus(EventApprovalStatus.UPDATE_PENDING);
+        service.rejectEvent("ev1", "Kiểm tra thời gian", null, true);
+        var variables = json.readTree((String) sentNotification().get("variables"));
+        assertThat(variables.path("eventUpdate").asBoolean()).isTrue();
+    }
+
+    @Test
     void revisionRequestsPreserveTheReasonAndSendTheirOwnNotification() throws Exception {
         service.rejectEvent("ev1", "Bổ sung thông tin liên hệ", null, true);
 
