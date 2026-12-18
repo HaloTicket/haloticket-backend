@@ -16,4 +16,9 @@ public interface UserServiceClient {
      */
     @GetMapping("/organizer-eligibility")
     OrganizerEligibilityResponse getOrganizerEligibility(@RequestHeader("Authorization") String authorization);
+
+    record Identity(String status, String legalName, Long identityVersion) {}
+
+    @GetMapping
+    Identity getIdentity(@RequestHeader("Authorization") String authorization);
 }

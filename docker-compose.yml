@@ -435,6 +435,8 @@ services:
       <<: [*environment, *event-scope]
       SERVER_PORT: "8085"
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/payment_db
+      CASSO_APP_ID: ${CASSO_APP_ID:-}
+      CASSO_APP_SECRET: ${CASSO_APP_SECRET:-}
       KEYCLOAK_ISSUER_URI: ${KEYCLOAK_PUBLIC_URL:-http://localhost:9080}/realms/${KEYCLOAK_REALM:-haloticket-realm}
       KEYCLOAK_JWK_SET_URI: http://keycloak:8080/realms/${KEYCLOAK_REALM:-haloticket-realm}/protocol/openid-connect/certs
       VNPAY_TMN_CODE: ${VNPAY_TMN_CODE:-2QXUYB07}
