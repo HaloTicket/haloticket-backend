@@ -239,8 +239,14 @@ public class EventController {
      * @return sự kiện sau khi duyệt
      */
     @PatchMapping("/{id}/approve")
-    public ResponseEntity<EventResponse> approveEvent(@PathVariable String id) {
-        return ResponseEntity.ok(eventService.approveEvent(id));
+    public ResponseEntity<?> approveEvent(@PathVariable String id) {
+        try {
+            return ResponseEntity.ok(eventService.approveEvent(id));
+        } catch (ResponseStatusException ex) {
+            String code = ex.getReason();
+            if (ex.getStatusCode().value() != 409 || code == null || !code.matches("[A-Z_]+")) throw ex;
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("code", code));
+        }
     }
 
     /**

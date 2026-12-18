@@ -465,17 +465,37 @@ public class EventCatalogWriter {
         }
     }
 
-    void approveOrganizerApplication(Event event) {
-        if (!Boolean.TRUE.equals(event.getRegisterNewOrganizer())) return;
+    /** Returns true only when a new organizer was created. */
+    boolean approveOrganizerApplication(Event event) {
+        if (!Boolean.TRUE.equals(event.getRegisterNewOrganizer())) return false;
         validateApplication(event);
         String userId = event.getCreatedBy();
         if (userId == null || userId.isBlank()) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "ORGANIZER_APPLICANT_NOT_FOUND");
         }
-        String name = event.getDraftOrganizerName();
+        String name = event.getDraftOrganizerName().strip();
         String nameKey = name.toLowerCase(Locale.ROOT);
-        if (eventOrganizerRepository.existsActiveName(nameKey)) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "ORGANIZER_NAME_ALREADY_EXISTS");
+        var matches = eventOrganizerRepository.findByNameForApproval(nameKey);
+        if (matches.size() > 1) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "ORGANIZER_NAME_AMBIGUOUS");
+        }
+        if (!matches.isEmpty()) {
+            EventOrganizer existing = matches.get(0);
+            if (!userId.equals(existing.getUserId())) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "ORGANIZER_NAME_ALREADY_EXISTS");
+            }
+            if ("ARTIST".equals(existing.publicProfileKind())) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "ORGANIZER_PROFILE_KIND_INVALID");
+            }
+            OrganizerOperationalStatus.requireOperational(existing);
+            // Legacy profiles may have no membership records. Never override an explicit role or revocation.
+            var member = organizerMemberRepository.findByOrganizerIdAndUserId(existing.getId(), userId);
+            if (member.isPresent() && (member.get().getRole() != OrganizerMemberRole.OWNER
+                    || member.get().getMembershipStatus() != OrganizerMembershipStatus.ACTIVE)) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "ORGANIZER_OWNER_INACTIVE");
+            }
+            linkOrganizer(event, existing);
+            return false;
         }
         EventOrganizer organizer;
         try {
@@ -500,9 +520,16 @@ public class EventCatalogWriter {
                 .membershipStatus(OrganizerMembershipStatus.ACTIVE)
                 .joinedAt(LocalDateTime.now())
                 .build());
+        linkOrganizer(event, organizer);
+        return true;
+    }
+
+    private static void linkOrganizer(Event event, EventOrganizer organizer) {
         event.setPrimaryOrganizerId(organizer.getId());
         if (event.getOrganizers() == null) event.setOrganizers(new ArrayList<>());
-        event.getOrganizers().add(organizer);
+        if (event.getOrganizers().stream().noneMatch(o -> organizer.getId().equals(o.getId()))) {
+            event.getOrganizers().add(organizer);
+        }
         clearApplication(event);
     }
 

@@ -444,6 +444,33 @@ class OrganizerFoundationTest {
     }
 
     @Test
+    void approvalReusesOwnerProfileAndReturnsSpecificConflictForAnotherApplicant() throws Exception {
+        String orgId = seedOrganizer("owner1", "Lantern Studio").path("id").asText();
+        for (String applicant : List.of("u-outsider", "u-owner1")) {
+            Event pending = events.save(Event.builder().title("Private show").createdBy(applicant)
+                    .isPrivate(true).eventStatus(EventStatus.PENDING).eventApprovalStatus(EventApprovalStatus.PENDING)
+                    .registerNewOrganizer(true).draftOrganizerName("LANTERN studio")
+                    .draftOrganizerInfo("Do not replace profile").draftPayoutSynced(true).build());
+            var result = mvc.perform(as(patch("/api/events/" + pending.getId() + "/approve"), "admin-1"));
+            if (applicant.equals("u-outsider")) {
+                result.andExpect(status().isConflict())
+                        .andExpect(jsonPath("$.code").value("ORGANIZER_NAME_ALREADY_EXISTS"));
+                assertThat(events.findById(pending.getId()).orElseThrow().getEventApprovalStatus())
+                        .isEqualTo(EventApprovalStatus.PENDING);
+            } else {
+                result.andExpect(status().isOk());
+                Event approved = events.findById(pending.getId()).orElseThrow();
+                assertThat(approved.getPrimaryOrganizerId()).isEqualTo(orgId);
+                assertThat(approved.getIsPrivate()).isTrue();
+                mvc.perform(get("/api/events/" + pending.getId())).andExpect(status().isOk());
+            }
+        }
+        assertThat(organizers.count()).isOne();
+        assertThat(organizerMembers.count()).isOne();
+        assertThat(outbox.findAll()).extracting(row -> row.getEventType()).containsExactly("EVENT_APPROVED");
+    }
+
+    @Test
     void approvalAloneCreatesOrganizerAndEnqueuesRoleAndNotificationExactlyOnce() throws Exception {
         mvc.perform(as(post("/api/organizer/organizations")
                 .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"Legacy bypass\"}"), "applicant"))
