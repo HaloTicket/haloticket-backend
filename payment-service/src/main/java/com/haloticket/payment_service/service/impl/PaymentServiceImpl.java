@@ -116,7 +116,8 @@ public class PaymentServiceImpl implements PaymentService {
                         .accountVersion(0L)
                         .build());
 
-        boolean bankIdentityChanged = differs(request.getAccountHolder(), account.getAccountHolder())
+        boolean bankIdentityChanged = differs(request.getBusinessType(), account.getBusinessType())
+                || differs(request.getAccountHolder(), account.getAccountHolder())
                 || differs(request.getAccountNumber(), account.getAccountNumber())
                 || differs(request.getBankName(), account.getBankName())
                 || !Objects.equals(request.getIdentityVersion(), account.getIdentityVersion());
@@ -135,6 +136,7 @@ public class PaymentServiceImpl implements PaymentService {
             account.setVerificationStatus(PayoutAccountVerificationStatus.UNVERIFIED);
             account.setVerificationReference(null);
             account.setVerifiedAt(null);
+            account.setVerifiedBy(null);
             account.setIdentityVersion(request.getIdentityVersion());
             account.setAccountVersion(account.getAccountVersion() == null ? 1L : account.getAccountVersion() + 1L);
         }

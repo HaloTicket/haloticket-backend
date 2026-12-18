@@ -180,9 +180,13 @@ public class PayoutServiceImpl implements PayoutService {
                 .filter(event -> event.getOrganizer() != null && organizerId.equals(event.getOrganizer().getUserId()))
                 .toList();
         var sources = financeSources(events.stream().map(EventFinanceSource::getId).toList(), authorization);
-        boolean organizerVerified = isVerifiedOrganizer(organizerId, authorization);
+        var identity = organizerIdentity(authorization);
+        boolean organizerVerified = identity.eligible() && organizerId.equals(identity.userId());
         boolean accountVerified = accountRepository.findByOrganizerUserId(organizerId)
-                    .map(a -> Boolean.TRUE.equals(a.getIsVerified()) && a.getVerificationReference() != null)
+                    .map(a -> Boolean.TRUE.equals(a.getIsVerified()) && a.getVerificationReference() != null
+                            && !a.getVerificationReference().startsWith("DEMO-")
+                            && (!a.getVerificationReference().startsWith("CASSO:")
+                                || (a.getIdentityVersion() != null && a.getIdentityVersion().equals(identity.identityVersion()))))
                     .orElse(false);
         var allPayouts = payoutRepository.findByOrganizerUserId(organizerId);
         var payoutsByEvent = allPayouts.stream().filter(row -> row.getEventId() != null)
@@ -398,7 +402,8 @@ public class PayoutServiceImpl implements PayoutService {
             com.haloticket.payment_service.entity.OrganizerPayoutAccount account,
             OrganizerFinanceResponse.EventFinanceItem item, List<String> reasons, String processingTime) {
         long version = account == null || account.getAccountVersion() == null ? 0L : account.getAccountVersion();
-        boolean verified = account != null && Boolean.TRUE.equals(account.getIsVerified()) && account.getVerificationReference() != null;
+        boolean verified = account != null && Boolean.TRUE.equals(account.getIsVerified())
+                && account.getVerificationReference() != null && !reasons.contains("PAYOUT_ACCOUNT_UNVERIFIED");
         if (!verified && !reasons.contains("PAYOUT_ACCOUNT_UNVERIFIED")) reasons.add("PAYOUT_ACCOUNT_UNVERIFIED");
         boolean eligible = reasons.isEmpty();
         var expires = java.time.LocalDateTime.now().plusMinutes(10);
