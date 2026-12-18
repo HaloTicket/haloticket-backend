@@ -53,8 +53,9 @@ public class BlogNotificationOutboxPublisher {
                     }
                 } else {
                     boolean direct = "DIRECT".equals(item.getDeliveryChannel());
+                    // The Kafka producer serializes values as JSON. Sending a String would quote the entire object.
                     kafka.send(direct ? "haloticket.direct.notification.v1" : topic, item.getPostId(),
-                            direct ? item.getPayload() : mapper.readTree(item.getPayload())).get(10, TimeUnit.SECONDS);
+                            mapper.readTree(item.getPayload())).get(10, TimeUnit.SECONDS);
                 }
                 item.setStatus(BlogNotificationOutbox.STATUS_PUBLISHED);
                 item.setPublishedAt(Instant.now());
