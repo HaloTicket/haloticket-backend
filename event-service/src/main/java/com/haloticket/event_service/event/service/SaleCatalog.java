@@ -19,6 +19,7 @@ public class SaleCatalog {
     private final EventRepository events;
     private final TicketServiceClient tickets;
     @Value("${haloticket.sales.recent-days:7}") private int recentDays;
+    @Value("${HALOTICKET_SALES_HIDDEN_UPCOMING_IDS:}") private Set<String> hiddenUpcomingIds = Set.of();
 
     public record Feed(Instant serverTime, List<SaleWindow> upcoming, List<SaleWindow> recent, Instant refreshAt) {}
 
@@ -27,7 +28,9 @@ public class SaleCatalog {
         var candidates = events.findSaleCandidates(LocalDateTime.ofInstant(now, SaleWindow.ZONE));
         var items = resolve(candidates, now);
         var duration = Duration.ofDays(Math.max(1, recentDays));
-        var upcoming = items.stream().filter(s -> !s.open()).sorted(Comparator.comparing(SaleWindow::opensAt)).toList();
+        var upcoming = items.stream()
+            .filter(s -> !s.open() && !hiddenUpcomingIds.contains(s.id()))
+            .sorted(Comparator.comparing(SaleWindow::opensAt)).toList();
         var recent = items.stream().filter(s -> s.open() && s.opensAt() != null && s.opensAt().plus(duration).isAfter(now))
             .sorted(Comparator.comparing(SaleWindow::opensAt).reversed()).toList();
         var refresh = items.stream().map(SaleWindow::nextChange).filter(Objects::nonNull).min(Instant::compareTo).orElse(null);
