@@ -176,20 +176,29 @@ public class PayoutServiceImpl implements PayoutService {
      */
     @Override
     public OrganizerFinanceResponse getOrganizerFinance(String organizerId, String authorization) {
-        List<EventFinanceSource> events = eventServiceClient.getMyEvents(authorization);
+        var events = eventServiceClient.getMyEvents(authorization).stream()
+                .filter(event -> event.getOrganizer() != null && organizerId.equals(event.getOrganizer().getUserId()))
+                .toList();
+        var sources = financeSources(events.stream().map(EventFinanceSource::getId).toList(), authorization);
         boolean organizerVerified = isVerifiedOrganizer(organizerId, authorization);
+        boolean accountVerified = accountRepository.findByOrganizerUserId(organizerId)
+                    .map(a -> Boolean.TRUE.equals(a.getIsVerified()) && a.getVerificationReference() != null)
+                    .orElse(false);
+        var allPayouts = payoutRepository.findByOrganizerUserId(organizerId);
+        var payoutsByEvent = allPayouts.stream().filter(row -> row.getEventId() != null)
+                .collect(Collectors.groupingBy(Payout::getEventId));
+        var reconciliations = reconciliationRepository.findAllByOrganizerUserId(organizerId).stream()
+                .collect(Collectors.toMap(PayoutReconciliation::getEventId, row -> row));
         List<OrganizerFinanceResponse.EventFinanceItem> items = new ArrayList<>();
         for (EventFinanceSource event : events) {
-            if (event.getOrganizer() == null || !organizerId.equals(event.getOrganizer().getUserId())) continue;
-            PayoutReconciliation rec = reconciliationRepository.findByEventIdAndOrganizerUserId(event.getId(), organizerId).orElse(null);
-            FinanceSource source = getFinanceSource(event.getId(), authorization);
+            PayoutReconciliation rec = reconciliations.get(event.getId());
+            FinanceSource source = sources.get(event.getId());
             long gross = source.grossCollected();
             long fees = rec != null && rec.getConfirmedAt() != null && rec.getGrossCollected() == gross
                     ? rec.getPlatformFees() : Math.round(gross * (PLATFORM_FEE_PERCENT / 100.0));
             long refunds = source.refunds();
             long held = (rec == null ? 0 : rec.getHeldAmount()) + source.pendingRefunds();
-            List<Payout> payouts = payoutRepository.findByOrganizerUserId(organizerId).stream()
-                    .filter(p -> event.getId().equals(p.getEventId())).toList();
+            List<Payout> payouts = payoutsByEvent.getOrDefault(event.getId(), List.of());
             long paid = payouts.stream().filter(p -> p.getStatus() == PayoutStatus.COMPLETED)
                     .mapToLong(this::requestedAmount).sum();
             long processing = payouts.stream().filter(p -> List.of(PayoutStatus.PENDING, PayoutStatus.APPROVED,
@@ -200,9 +209,6 @@ public class PayoutServiceImpl implements PayoutService {
             boolean cancelled = "CANCELLED".equals(event.getEventStatus());
             long available = ended && !cancelled && sourceMatchesBooking
                     ? Math.max(0, gross - fees - refunds - held - paid - processing) : 0;
-            boolean accountVerified = accountRepository.findByOrganizerUserId(organizerId)
-                    .map(a -> Boolean.TRUE.equals(a.getIsVerified()) && a.getVerificationReference() != null)
-                    .orElse(false);
             List<String> reasons = new ArrayList<>();
             if (cancelled) reasons.add("EVENT_CANCELLED");
             else if (!ended) reasons.add("EVENT_NOT_ENDED");
@@ -229,7 +235,7 @@ public class PayoutServiceImpl implements PayoutService {
         long held = items.stream().mapToLong(i -> Long.parseLong(i.getHeldAmount())).sum();
         long available = items.stream().mapToLong(i -> Long.parseLong(i.getAvailableAmount())).sum();
         long paid = items.stream().mapToLong(i -> Long.parseLong(i.getPaidAmount())).sum();
-        long processing = payoutRepository.findByOrganizerUserId(organizerId).stream().filter(p ->
+        long processing = allPayouts.stream().filter(p ->
                 List.of(PayoutStatus.PENDING, PayoutStatus.APPROVED, PayoutStatus.PROCESSING, PayoutStatus.NEEDS_VERIFICATION, PayoutStatus.DISPUTE).contains(p.getStatus()))
                 .mapToLong(this::requestedAmount).sum();
         return OrganizerFinanceResponse.builder().items(items).grossCollected(Long.toString(gross)).platformFees(Long.toString(fees))
@@ -302,18 +308,8 @@ public class PayoutServiceImpl implements PayoutService {
                 org.springframework.http.HttpStatus.NOT_FOUND, "Organizer event not found");
 
         LinkedHashSet<String> bookingIds = new LinkedHashSet<>();
-        for (EventFinanceSource event : selectedEvents) {
-            BookingFinanceFacts facts;
-            try {
-                facts = bookingServiceClient.getFinanceFacts(event.getId(), authorization);
-            } catch (Exception failure) {
-                throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,
-                        "Organizer booking finance facts are unavailable");
-            }
-            if (facts == null || !event.getId().equals(facts.eventId()) || facts.paidBookingIds() == null) {
-                throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,
-                        "Organizer booking ownership facts are inconsistent");
-            }
+        var selectedIds = selectedEvents.stream().map(EventFinanceSource::getId).toList();
+        for (var facts : loadBookingFacts(selectedIds, authorization).values()) {
             bookingIds.addAll(facts.paidBookingIds());
             if (bookingIds.size() > 100_000) throw new org.springframework.web.server.ResponseStatusException(
                     org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY, "Organizer analytics exceeds the 100000-booking source limit");
@@ -435,19 +431,67 @@ public class PayoutServiceImpl implements PayoutService {
      */
     @Override
     public PayoutService.FinanceSource getFinanceSource(String eventId, String authorization) {
+        return financeSources(List.of(eventId), authorization).get(eventId);
+    }
+
+    private Map<String, BookingFinanceFacts> loadBookingFacts(List<String> ids, String authorization) {
+        Map<String, BookingFinanceFacts> result = new LinkedHashMap<>();
         try {
-            var bookings = bookingServiceClient.getFinanceFacts(eventId, authorization);
-            if (bookings != null && !eventId.equals(bookings.eventId())) throw new org.springframework.web.server.ResponseStatusException(
-                    org.springframework.http.HttpStatus.CONFLICT, "Event payment source is inconsistent");
-            if (bookings == null || bookings.paidBookingIds() == null || bookings.paidBookingIds().isEmpty()) return new PayoutService.FinanceSource(0, 0, 0, 0);
-            if (bookings.paidBookingIds().size() > 100_000) throw new org.springframework.web.server.ResponseStatusException(
-                    org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY, "Event payment source exceeds supported limit");
-            var facts = outboxEventRepository.findSuccessfulPaymentFactsByBookingIds(bookings.paidBookingIds(),
-                    java.time.LocalDateTime.of(2000, 1, 1, 0, 0), java.time.LocalDateTime.now().plusDays(1));
-            long gross = facts.stream().mapToLong(f -> f.getRevenue() == null ? 0L : Math.round(f.getRevenue())).sum();
-            long refunds = facts.stream().mapToLong(f -> f.getRefunds() == null ? 0L : Math.round(f.getRefunds())).sum();
-            long pendingRefunds = facts.stream().mapToLong(f -> f.getPendingRefunds() == null ? 0L : Math.round(f.getPendingRefunds())).sum();
-            return new PayoutService.FinanceSource(gross, refunds, bookings.paidBookingAmount(), pendingRefunds);
+            for (int i = 0; i < ids.size(); i += 500) {
+                var batch = ids.subList(i, Math.min(i + 500, ids.size()));
+                var remaining = new HashSet<>(batch);
+                var rows = batch.size() == 1
+                        ? List.of(bookingServiceClient.getFinanceFacts(batch.get(0), authorization))
+                        : bookingServiceClient.getFinanceFactsBatch(batch, authorization);
+                for (var row : rows) {
+                    if (!remaining.remove(row.eventId()) || row.paidBookingIds() == null
+                            || result.putIfAbsent(row.eventId(), row) != null) {
+                        throw new IllegalStateException("Inconsistent booking facts");
+                    }
+                }
+                if (!remaining.isEmpty()) throw new IllegalStateException("Incomplete booking facts");
+            }
+            return result;
+        } catch (Exception failure) {
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,
+                    "Organizer booking finance facts are unavailable", failure);
+        }
+    }
+
+    private Map<String, FinanceSource> financeSources(List<String> ids, String authorization) {
+        var bookings = loadBookingFacts(ids, authorization);
+        try {
+            Map<String, String> owners = new HashMap<>();
+            for (var row : bookings.values()) {
+                if (row.paidBookingIds().size() > 100_000) throw new org.springframework.web.server.ResponseStatusException(
+                        org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY, "Event payment source exceeds supported limit");
+                for (String id : row.paidBookingIds()) {
+                    if (id == null || owners.putIfAbsent(id, row.eventId()) != null)
+                        throw new IllegalStateException("Invalid booking ownership");
+                }
+            }
+            var bookingIds = new ArrayList<>(owners.keySet());
+            var end = LocalDateTime.now().plusDays(1);
+            Map<String, List<OutboxEventRepository.SuccessfulPaymentFact>> byEvent = new HashMap<>();
+            for (int i = 0; i < bookingIds.size(); i += 10_000) {
+                var batch = bookingIds.subList(i, Math.min(i + 10_000, bookingIds.size()));
+                var rows = outboxEventRepository.findSuccessfulPaymentFactsByBookingIds(batch,
+                        LocalDateTime.of(2000, 1, 1, 0, 0), end);
+                for (var row : rows) {
+                    String eventId = owners.get(row.getBookingId());
+                    if (eventId == null) throw new IllegalStateException("Unrecognized payment source");
+                    byEvent.computeIfAbsent(eventId, key -> new ArrayList<>()).add(row);
+                }
+            }
+            Map<String, FinanceSource> result = new HashMap<>();
+            for (var row : bookings.values()) {
+                var facts = byEvent.getOrDefault(row.eventId(), List.of());
+                long gross = facts.stream().mapToLong(f -> f.getRevenue() == null ? 0L : Math.round(f.getRevenue())).sum();
+                long refunds = facts.stream().mapToLong(f -> f.getRefunds() == null ? 0L : Math.round(f.getRefunds())).sum();
+                long pending = facts.stream().mapToLong(f -> f.getPendingRefunds() == null ? 0L : Math.round(f.getPendingRefunds())).sum();
+                result.put(row.eventId(), new FinanceSource(gross, refunds, row.paidBookingAmount(), pending));
+            }
+            return result;
         } catch (org.springframework.web.server.ResponseStatusException exception) { throw exception; }
         catch (Exception exception) { throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,
                 "Payment source unavailable"); }

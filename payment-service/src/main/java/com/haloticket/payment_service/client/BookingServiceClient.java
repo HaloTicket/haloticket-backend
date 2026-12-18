@@ -2,6 +2,9 @@ package com.haloticket.payment_service.client;
 
 import com.haloticket.payment_service.dto.response.BookingFinanceFacts;
 import org.springframework.cloud.openfeign.FeignClient;
+import java.util.List;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestHeader;
@@ -9,6 +12,10 @@ import org.springframework.web.bind.annotation.RequestHeader;
 /** Feign client gọi booking-service để lấy chủ đơn và số liệu tài chính của sự kiện. */
 @FeignClient(name = "booking-service", path = "/api/bookings")
 public interface BookingServiceClient {
+
+    @PostMapping("/organizer/finance-facts")
+    List<BookingFinanceFacts> getFinanceFactsBatch(@RequestBody List<String> eventIds,
+            @RequestHeader("Authorization") String authorization);
 
     /**
      * Lấy thông tin đơn đặt chỗ (mã đơn và mã khách hàng) để kiểm tra quyền xem thanh toán.
