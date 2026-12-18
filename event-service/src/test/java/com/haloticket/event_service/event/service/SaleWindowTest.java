@@ -47,6 +47,29 @@ class SaleWindowTest {
         assertEquals(feed.upcoming().getFirst().opensAt(),feed.refreshAt());
     }
 
+    @Test void hidingAnUpcomingCardPreservesItsDetailAndRecentOpening() {
+        var events = mock(EventRepository.class);
+        var tickets = mock(TicketServiceClient.class);
+        var catalog = new SaleCatalog(events, tickets);
+        ReflectionTestUtils.setField(catalog, "hiddenUpcomingIds", java.util.Set.of("hidden"));
+        var hidden = Event.builder().id("hidden").eventStatus(EventStatus.LIVE)
+            .eventApprovalStatus(EventApprovalStatus.APPROVED).build();
+        var ids = List.of("hidden");
+        var time = LocalDateTime.now(SaleWindow.ZONE);
+        when(events.findSaleCandidates(any())).thenReturn(List.of(hidden));
+        when(events.findByIdInWithShowtimes(ids)).thenReturn(List.of(hidden));
+        when(tickets.saleWindows(ids)).thenReturn(List.of(new SaleTier("hidden", null, time.plusHours(1), null, 100d, 1)));
+
+        var feed = catalog.feed();
+        assertTrue(feed.upcoming().isEmpty());
+        var detail = catalog.lookup(ids).getFirst();
+        assertFalse(detail.open());
+        assertEquals(detail.opensAt(), feed.refreshAt());
+
+        when(tickets.saleWindows(ids)).thenReturn(List.of(new SaleTier("hidden", null, time.minusHours(1), null, 100d, 1)));
+        assertEquals("hidden", catalog.feed().recent().getFirst().id());
+    }
+
     @Test void nextOpeningUsesVietnamTimeAndEarliestEligibleTier() {
         var item = SaleWindow.resolve(event,List.of(tier(3,2,200),tier(1,1,100),tier(-1,0,50)),now);
         assertFalse(item.open());
