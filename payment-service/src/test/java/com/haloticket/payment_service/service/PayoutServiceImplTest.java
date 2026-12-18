@@ -383,6 +383,63 @@ class PayoutServiceImplTest {
         assertThat(bookingCalls).hasValue(0);
     }
 
+    @Test
+    void analyticsLoadsAllOwnedEventsWithOneBookingRequest() {
+        var events = proxy(EventServiceClient.class, (method, args) ->
+                List.of(ownedEvent("a", "u"), ownedEvent("b", "u")));
+        AtomicInteger calls = new AtomicInteger();
+        var bookings = proxy(BookingServiceClient.class, (method, args) -> {
+            calls.incrementAndGet();
+            if (args[0] instanceof String id) return new BookingFinanceFacts(id, List.of(), 0L);
+            return List.of(new BookingFinanceFacts("b", List.of(), 0L), new BookingFinanceFacts("a", List.of(), 0L));
+        });
+        analyticsService(events, bookings, proxy(OutboxEventRepository.class)).getOrganizerAnalytics(
+                "u", "Bearer token", LocalDate.of(2026, 10, 1), LocalDate.of(2026, 10, 2));
+        assertThat(calls).hasValue(1);
+    }
+
+    @Test
+    void missingBatchRowDoesNotBecomeZeroRevenue() {
+        var events = proxy(EventServiceClient.class, (method, args) ->
+                List.of(ownedEvent("a", "u"), ownedEvent("b", "u")));
+        var bookings = proxy(BookingServiceClient.class, (method, args) ->
+                List.of(new BookingFinanceFacts("a", List.of(), 0L)));
+        var service = analyticsService(events, bookings, proxy(OutboxEventRepository.class));
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.getOrganizerAnalytics(
+                "u", "Bearer token", LocalDate.of(2026, 10, 1), LocalDate.of(2026, 10, 2)))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
+                .hasMessageContaining("503");
+    }
+
+    @Test
+    void summaryMatchesPaymentsToEventsByBookingIdRegardlessOfOrder() {
+        var events = proxy(EventServiceClient.class, (method, args) ->
+                List.of(ownedEvent("a", "u"), ownedEvent("b", "u"), ownedEvent("x", "other")));
+        var bookings = proxy(BookingServiceClient.class, (method, args) -> {
+            assertThat(args[0]).isEqualTo(List.of("a", "b"));
+            return List.of(new BookingFinanceFacts("b", List.of("bb"), 200L),
+                    new BookingFinanceFacts("a", List.of("aa"), 100L));
+        });
+        var first = mock(OutboxEventRepository.SuccessfulPaymentFact.class);
+        when(first.getBookingId()).thenReturn("aa");
+        when(first.getRevenue()).thenReturn(100D);
+        when(first.getRefunds()).thenReturn(20D);
+        var second = mock(OutboxEventRepository.SuccessfulPaymentFact.class);
+        when(second.getBookingId()).thenReturn("bb");
+        when(second.getRevenue()).thenReturn(200D);
+        when(second.getPendingRefunds()).thenReturn(30D);
+        var payments = proxy(OutboxEventRepository.class, (method, args) -> List.of(first, second));
+        var users = proxy(UserServiceClient.class, (method, args) -> new OrganizerEligibilityResponse(true, "u", 1L, null));
+        var service = new PayoutServiceImpl(mock(PayoutRepository.class), mock(PayoutReconciliationRepository.class),
+                mock(OrganizerPayoutAccountRepository.class), events, users, bookings, payments, mock(PayoutQuoteRepository.class));
+        var summary = service.getOrganizerFinance("u", "Bearer token");
+        assertThat(summary.getItems()).hasSize(2);
+        assertThat(summary.getItems().get(0).getGrossCollected()).isEqualTo("100");
+        assertThat(summary.getItems().get(0).getRefunds()).isEqualTo("20");
+        assertThat(summary.getItems().get(1).getGrossCollected()).isEqualTo("200");
+        assertThat(summary.getItems().get(1).getHeldAmount()).isEqualTo("30");
+    }
+
     private static EventFinanceSource ownedEvent(String id, String organizerId) {
         EventFinanceSource event = new EventFinanceSource(); event.setId(id);
         EventFinanceSource.Organizer organizer = new EventFinanceSource.Organizer(); organizer.setUserId(organizerId);
@@ -491,7 +548,7 @@ class PayoutServiceImplTest {
         });
         PayoutReconciliationRepository recRepo = proxy(PayoutReconciliationRepository.class, (method, args) -> switch (method) {
             case "findByEventIdAndOrganizerUserId" -> rec.getConfirmedAt() == null ? Optional.empty() : Optional.of(rec);
-            case "findAll" -> List.of(rec);
+            case "findAll", "findAllByOrganizerUserId" -> List.of(rec);
             default -> throw new UnsupportedOperationException(method);
         });
         OrganizerPayoutAccountRepository accountRepo = proxy(OrganizerPayoutAccountRepository.class, (method, args) -> Optional.of(account));

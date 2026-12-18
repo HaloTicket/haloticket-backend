@@ -47,6 +47,14 @@ public interface BookingRepository extends JpaRepository<Booking, String> {
               BookingStatus getStatus();
        }
        /** Dữ kiện tài chính của một đơn đã thanh toán. */
+       interface EventFinanceFact extends FinanceFact {
+              String getEventId();
+       }
+
+       @Query("SELECT b.eventId AS eventId, b.id AS bookingId, b.totalAmount AS amount FROM Booking b " +
+              "WHERE b.eventId IN :ids AND b.status='PAID'")
+       List<EventFinanceFact> findPaidFinanceFactsByEventIds(@Param("ids") List<String> ids);
+
        interface FinanceFact {
               /** Mã đơn. */
               String getBookingId();
