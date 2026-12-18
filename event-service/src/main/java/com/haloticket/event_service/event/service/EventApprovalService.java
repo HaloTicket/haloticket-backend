@@ -139,11 +139,12 @@ class EventApprovalService {
         if (catalogWriter == null) OrganizerOperationalStatus.requireOperational(OrganizerOperationalStatus.primaryOrganizer(event));
         else catalogWriter.requireOperationalOrganizer(OrganizerAccessService.resolvePrimaryOrganizerId(event));
         boolean registration = Boolean.TRUE.equals(event.getRegisterNewOrganizer());
+        boolean createdOrganizer = false;
         if (registration) {
             if (Boolean.FALSE.equals(event.getDraftPayoutSynced())) {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "ORGANIZER_PAYOUT_SYNC_PENDING");
             }
-            catalogWriter.approveOrganizerApplication(event);
+            createdOrganizer = catalogWriter.approveOrganizerApplication(event);
         }
         event.setEventApprovalStatus(EventApprovalStatus.APPROVED);
         if (previous != EventApprovalStatus.UPDATE_PENDING) {
@@ -160,8 +161,8 @@ class EventApprovalService {
         Event saved = eventRepository.save(event);
 
         String recipient = registration ? saved.getCreatedBy() : notificationSupport.recipientOf(saved);
-        if (registration) notificationSupport.enqueueOrganizerRoleGrant(recipient);
-        notificationSupport.notifyApprovalDecision(saved, recipient, previous, registration);
+        if (createdOrganizer) notificationSupport.enqueueOrganizerRoleGrant(recipient);
+        notificationSupport.notifyApprovalDecision(saved, recipient, previous, createdOrganizer);
         return responseMapper.toEventResponse(saved);
     }
 

@@ -30,9 +30,10 @@ public interface EventOrganizerRepository extends JpaRepository<EventOrganizer, 
     List<EventOrganizer> findByUserIdOrderByCreatedAtDesc(String userId);
     /** Tìm nhà tổ chức theo đúng tên. */
     Optional<EventOrganizer> findByName(String name);
-    @Query("select count(o) > 0 from EventOrganizer o where lower(trim(o.name)) = :name "
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select o from EventOrganizer o where lower(trim(o.name)) = :name "
             + "and (o.status is null or o.status <> 'REVOKED')")
-    boolean existsActiveName(@Param("name") String name);
+    List<EventOrganizer> findByNameForApproval(@Param("name") String name);
 
     /** Tìm nhà tổ chức theo slug công khai. */
     Optional<EventOrganizer> findBySlug(String slug);
