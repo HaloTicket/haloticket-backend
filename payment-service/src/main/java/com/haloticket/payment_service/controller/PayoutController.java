@@ -3,6 +3,7 @@ package com.haloticket.payment_service.controller;
 import com.haloticket.payment_service.dto.request.PayoutCreateRequest;
 import com.haloticket.payment_service.dto.response.PayoutResponse;
 import com.haloticket.payment_service.service.PayoutService;
+import com.haloticket.payment_service.service.PayoutTransferQr;
 import com.haloticket.payment_service.repository.PayoutReconciliationRepository;
 import com.haloticket.payment_service.entity.PayoutReconciliation;
 import com.haloticket.payment_service.entity.Payout;
@@ -430,6 +431,12 @@ public class PayoutController {
 
     /** Nội dung yêu cầu báo giá: sự kiện, loại chi trả và số tiền yêu cầu. */
     public record QuoteRequest(String eventId, String type, Long requestedAmount) {}
+
+    @GetMapping("/admin/{id}/transfer-qr")
+    public ResponseEntity<PayoutTransferQr> transferQr(@PathVariable String id) {
+        return ResponseEntity.ok().cacheControl(org.springframework.http.CacheControl.noStore())
+                .body(payoutService.transferQr(id));
+    }
     /** Chi tiết yêu cầu chi trả cho admin, gồm số tiền, ảnh chụp tài khoản, các thao tác được phép, dòng thời gian và các ảnh chụp chính sách. */
     public record AdminPayoutDetail(String id, String eventId, String eventName, String organizerUserId, String organizerName,
             com.haloticket.payment_service.enums.PayoutStatus status, String requestType, Double grossAmount,

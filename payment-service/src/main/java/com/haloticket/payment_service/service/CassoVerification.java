@@ -30,6 +30,10 @@ public class CassoVerification {
             "VIETCOMBANK",970436, "TECHCOMBANK",970407, "MBBANK",970422, "BIDV",970418,
             "VIETINBANK",970415, "ACB",970416, "VPBANK",970432);
 
+    static Integer bankBin(String bank) {
+        return BANKS.get(normalize(bank));
+    }
+
     private static String normalize(String value) {
         return Normalizer.normalize(Objects.toString(value, ""), Normalizer.Form.NFD)
                 .replaceAll("\\p{M}+", "").toUpperCase(Locale.ROOT).replace('Đ', 'D')
@@ -67,7 +71,7 @@ public class CassoVerification {
         String name = normalize(identity.legalName());
         if (name.isBlank() || !name.equals(normalize(saved.holder())))
             throw new ResponseStatusException(CONFLICT, "Tên chủ tài khoản đã lưu không khớp họ tên trên CCCD.");
-        Integer bin = BANKS.get(normalize(saved.bank()));
+        Integer bin = bankBin(saved.bank());
         if (bin == null || saved.number() == null || !saved.number().matches("[0-9]{6,19}"))
             throw new ResponseStatusException(BAD_REQUEST, "Ngân hàng chưa hỗ trợ hoặc số tài khoản không hợp lệ.");
         if (Boolean.TRUE.equals(account.getIsVerified()) && Objects.toString(account.getVerificationReference(), "").startsWith("CASSO:")

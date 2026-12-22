@@ -29,6 +29,16 @@ import org.apache.kafka.common.serialization.StringDeserializer;
 @Configuration
 @EnableKafka
 public class AuthKafkaConfiguration {
+    @Bean
+    NewTopic payoutLifecycleTopic() {
+        return TopicBuilder.name("haloticket.payout.lifecycle.v1").partitions(3).replicas(1).build();
+    }
+
+    @Bean
+    NewTopic payoutLifecycleDeadLetterTopic() {
+        return TopicBuilder.name("haloticket.payout.lifecycle.v1.DLT").partitions(3).replicas(1).build();
+    }
+
     /**
      * Khai báo topic OTP xác thực (3 partition, 1 replica).
      *

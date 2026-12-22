@@ -29,6 +29,7 @@ import com.haloticket.notification_service.enums.NotificationStatus;
 import com.haloticket.notification_service.event.BlogNotificationListener;
 import com.haloticket.notification_service.event.InteractionNotificationListener;
 import com.haloticket.notification_service.event.NotificationEmailSender;
+import com.haloticket.notification_service.event.PayoutNotificationListener;
 import com.haloticket.notification_service.event.NotificationEvent;
 import com.haloticket.notification_service.repository.AnnouncementStore;
 import com.haloticket.notification_service.repository.NotificationRepository;
@@ -121,6 +122,26 @@ class NotificationMongoIntegrationTest {
         } finally {
             client.close();
         }
+    }
+
+    @Test
+    void payoutReplayPublishesOncePerInboxAndMailsOnlyTheOwner() throws Exception {
+        when(directory.canonicalIdOrAlias("ADMIN")).thenReturn("ADMIN");
+        when(directory.canonicalIdOrAlias("owner")).thenReturn("org");
+        when(directory.recipientContacts(List.of("org"))).thenReturn(Map.of("org",
+                new RecipientContact("org", "org@example.test", "BTC")));
+        var listener = new PayoutNotificationListener(new ObjectMapper(), notifications, directory, emailSender, mongo);
+        String payload = """
+                {"changeId":"test-1","payoutId":"withdraw-42","organizerId":"owner","amount":500000,"status":"REQUESTED"}
+                """;
+        for (int i = 0; i < 2; i++) {
+            listener.inbox(payload);
+            listener.email(payload);
+        }
+        assertThat(repository.findAll()).extracting(Notification::getUserId).containsExactlyInAnyOrder("ADMIN", "org");
+        verify(stomp).convertAndSend(eq("/topic/admin-notifications"), any(Object.class));
+        verify(stomp).convertAndSend(eq("/topic/user-notifications/org"), any(Object.class));
+        verify(emailSender).sendPayoutConfirmation(eq("org@example.test"), eq("BTC"), anyString(), contains("500.000"), eq("withdraw-42"));
     }
 
     @Test

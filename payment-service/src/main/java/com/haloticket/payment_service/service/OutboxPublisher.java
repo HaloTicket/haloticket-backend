@@ -39,11 +39,15 @@ public class OutboxPublisher {
 
         for (OutboxEvent event : pendingEvents) {
             try {
-                kafkaTemplate.send(event.getTopic(), event.getAggregateId(), event.getPayload());
+                var sent = kafkaTemplate.send(event.getTopic(), event.getAggregateId(), event.getPayload());
+                if ("PAYOUT".equals(event.getAggregateType())) {
+                    sent.get(5, java.util.concurrent.TimeUnit.SECONDS);
+                }
                 event.setStatus(OutboxStatus.PROCESSED);
                 event.setProcessedAt(LocalDateTime.now());
                 log.info("Published outbox event {} type {} to topic {}", event.getId(), event.getEventType(), event.getTopic());
             } catch (Exception e) {
+                if (e instanceof InterruptedException) Thread.currentThread().interrupt();
                 log.error("Failed to publish outbox event {}", event.getId(), e);
                 int retryCount = event.getRetryCount() != null ? event.getRetryCount() + 1 : 1;
                 event.setRetryCount(retryCount);

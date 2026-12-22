@@ -22,6 +22,9 @@ import com.haloticket.payment_service.dto.response.OrganizerCashFlowResponse;
 import com.haloticket.payment_service.entity.PayoutQuote;
 import com.haloticket.payment_service.entity.PayoutReconciliation;
 import com.haloticket.payment_service.service.PayoutService;
+import com.haloticket.payment_service.service.PayoutTransferQr;
+import com.haloticket.payment_service.entity.OutboxEvent;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -163,6 +166,7 @@ public class PayoutServiceImpl implements PayoutService {
                 .status(PayoutStatus.PENDING).build());
         quote.setConsumed(true);
         quoteRepository.save(quote);
+        enqueueChange(saved, "REQUESTED");
         return mapToResponse(saved);
     }
 
@@ -544,7 +548,7 @@ public class PayoutServiceImpl implements PayoutService {
                 org.springframework.http.HttpStatus.NOT_FOUND);
         requireStatus(payout, PayoutStatus.PENDING);
         payout.setStatus(PayoutStatus.CANCELLED);
-        return mapToResponse(payoutRepository.save(payout));
+        return saveChange(payout);
     }
 
     /** Bắt đầu giải ngân: lệnh phải đang {@code APPROVED}, chuyển sang {@code PROCESSING} và ghi thời điểm xử lý. */
@@ -557,7 +561,7 @@ public class PayoutServiceImpl implements PayoutService {
         requireReviewedAccount(payout);
         payout.setStatus(PayoutStatus.PROCESSING);
         payout.setProcessingAt(java.time.LocalDateTime.now());
-        return mapToResponse(payoutRepository.save(payout));
+        return saveChange(payout);
     }
 
     /**
@@ -578,7 +582,7 @@ public class PayoutServiceImpl implements PayoutService {
         payout.setTransferReceiptUrl(receiptUrl);
         payout.setStatus(PayoutStatus.COMPLETED);
         payout.setTransferredAt(transferredAt);
-        return mapToResponse(payoutRepository.save(payout));
+        return saveChange(payout);
     }
 
     /** Admin duyệt lệnh rút đang {@code PENDING}, chuyển sang {@code APPROVED} và ghi thời điểm duyệt. */
@@ -592,8 +596,7 @@ public class PayoutServiceImpl implements PayoutService {
         requireReviewedAccount(payout);
         payout.setStatus(PayoutStatus.APPROVED);
         payout.setApprovedAt(java.time.LocalDateTime.now());
-        Payout saved = payoutRepository.save(payout);
-        return mapToResponse(saved);
+        return saveChange(payout);
     }
 
     /** Chuyển lệnh {@code PENDING} sang {@code DISPUTE}; bắt buộc có lý do, lý do được lưu làm thông báo công khai. */
@@ -608,8 +611,7 @@ public class PayoutServiceImpl implements PayoutService {
                 org.springframework.http.HttpStatus.BAD_REQUEST, "Dispute reason is required");
         payout.setPublicReason(reason.trim());
         payout.setStatus(PayoutStatus.DISPUTE);
-        Payout saved = payoutRepository.save(payout);
-        return mapToResponse(saved);
+        return saveChange(payout);
     }
 
     /** Mở lại lệnh đang {@code DISPUTE}, đưa về {@code PENDING}. */
@@ -621,8 +623,7 @@ public class PayoutServiceImpl implements PayoutService {
                         org.springframework.http.HttpStatus.NOT_FOUND, "Payout not found with id: " + payoutId));
         requireStatus(payout, PayoutStatus.DISPUTE);
         payout.setStatus(PayoutStatus.PENDING);
-        Payout saved = payoutRepository.save(payout);
-        return mapToResponse(saved);
+        return saveChange(payout);
     }
 
     /** Từ chối lệnh {@code PENDING}, chuyển sang {@code REJECTED}; bắt buộc có lý do. */
@@ -637,8 +638,34 @@ public class PayoutServiceImpl implements PayoutService {
                 org.springframework.http.HttpStatus.BAD_REQUEST, "Rejection reason is required");
         payout.setPublicReason(reason.trim());
         payout.setStatus(PayoutStatus.REJECTED);
+        return saveChange(payout);
+    }
+
+    private PayoutResponse saveChange(Payout payout) {
         Payout saved = payoutRepository.save(payout);
+        enqueueChange(saved, saved.getStatus().name());
         return mapToResponse(saved);
+    }
+
+    private void enqueueChange(Payout payout, String status) {
+        var payload = JsonNodeFactory.instance.objectNode()
+                .put("changeId", java.util.UUID.randomUUID().toString())
+                .put("payoutId", payout.getId())
+                .put("organizerId", payout.getOrganizerUserId())
+                .put("amount", requestedAmount(payout))
+                .put("status", status);
+        outboxEventRepository.save(OutboxEvent.builder().aggregateType("PAYOUT").aggregateId(payout.getId())
+                .eventType("PAYOUT_" + status).topic("haloticket.payout.lifecycle.v1").payload(payload.toString()).build());
+    }
+
+    @Override
+    @Transactional
+    public PayoutTransferQr transferQr(String payoutId) {
+        Payout payout = payoutRepository.findForUpdate(payoutId).orElseThrow(() ->
+                new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND));
+        if (payout.getStatus() != PayoutStatus.APPROVED) requireStatus(payout, PayoutStatus.PROCESSING);
+        requireReviewedAccount(payout);
+        return PayoutTransferQr.generate(payout, requestedAmount(payout));
     }
 
     /** Liệt kê các lệnh rút đang {@code PENDING}. */
@@ -687,6 +714,7 @@ public class PayoutServiceImpl implements PayoutService {
 
     private PayoutResponse mapAdminResponse(Payout payout, List<PayoutEventMetadata> matches) {
         PayoutResponse response = mapToResponse(payout);
+        response.setNetAmount((double) requestedAmount(payout));
         if (matches.isEmpty()) return response;
         response.setEventName(matches.getFirst().title());
         if (payout.getOrganizerUserId() != null) {

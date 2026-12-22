@@ -12,6 +12,8 @@ import java.time.LocalDate;
 
 /** Nghiệp vụ rút tiền của organizer: báo giá, tạo yêu cầu, duyệt hoặc từ chối của admin, giải ngân và các số liệu tài chính theo sự kiện. */
 public interface PayoutService {
+    PayoutTransferQr transferQr(String payoutId);
+
     /** Tạo yêu cầu rút tiền dựa trên báo giá còn hiệu lực; cùng {@code idempotencyKey} thì trả lại yêu cầu cũ. */
     PayoutResponse requestPayout(String organizerId, String authorization, PayoutCreateRequest request, String idempotencyKey);
     /** Admin duyệt yêu cầu rút tiền đang chờ ({@code PENDING}). */

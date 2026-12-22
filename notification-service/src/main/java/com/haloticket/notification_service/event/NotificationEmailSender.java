@@ -69,6 +69,16 @@ public class NotificationEmailSender {
      */
     public void sendAdminAnnouncement(String recipient, String fullName, String title, String body,
                                       NotificationPriority priority) {
+        sendNotice(recipient, fullName, title, body, priority, "/notifications");
+    }
+
+    public void sendPayoutConfirmation(String recipient, String fullName, String title, String body, String payoutId) {
+        sendNotice(recipient, fullName, title, body, NotificationPriority.NORMAL,
+                "/organizer/finance/withdrawals/" + payoutId);
+    }
+
+    private void sendNotice(String recipient, String fullName, String title, String body,
+                            NotificationPriority priority, String path) {
         if (recipient == null || recipient.isBlank()) {
             throw new NotificationException(NotificationErrorCode.RECIPIENT_EMAIL_REQUIRED,
                     "Notification recipient email is required", 400);
@@ -90,7 +100,7 @@ public class NotificationEmailSender {
                 "priorityLabel", priorityLabel,
                 "title", title == null ? "" : title,
                 "message", body == null ? "" : body,
-                "notificationsUrl", frontendBaseUrl + "/notifications"
+                "notificationsUrl", frontendBaseUrl + path
         );
         MimeMessage message = mailSender.createMimeMessage();
         try {

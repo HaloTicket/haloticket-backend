@@ -70,6 +70,8 @@ class PayoutSecurityTest {
     void namesAreResolvedOnlyForAuthorizedAdminReads() throws Exception {
         mvc.perform(get("/api/payouts/admin/all").header("Authorization", "Bearer user-token"))
                 .andExpect(status().isForbidden());
+        mvc.perform(get("/api/payouts/admin/payout-1/transfer-qr").header("Authorization", "Bearer user-token"))
+                .andExpect(status().isForbidden());
         mvc.perform(get("/api/payouts/admin/payout-1").header("Authorization", "Bearer user-token"))
                 .andExpect(status().isForbidden());
         mvc.perform(post("/api/payouts/admin/payout-1/approve").header("Authorization", "Bearer user-token"))
