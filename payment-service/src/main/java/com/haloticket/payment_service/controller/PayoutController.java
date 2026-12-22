@@ -93,22 +93,32 @@ public class PayoutController {
      * @return tài khoản đã được đánh dấu xác minh
      * @throws ResponseStatusException 400 khi thiếu mã tham chiếu, 404 khi chưa có tài khoản
      */
+    @org.springframework.transaction.annotation.Transactional
     @PutMapping("/admin/organizers/{organizerId}/payout-account/verify")
     public ResponseEntity<?> verifyOrganizerPayoutAccount(@PathVariable String organizerId,
             @AuthenticationPrincipal Jwt jwt, @RequestBody Map<String, String> body) {
         String reference = body == null ? null : body.get("verificationReference");
-        if (reference == null || reference.isBlank()) {
+        if (reference == null || reference.isBlank() || reference.length() > 200
+                || reference.strip().toUpperCase(java.util.Locale.ROOT).startsWith("DEMO-")
+                || body.get("payoutId") == null || body.get("payoutId").isBlank()) {
             throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST,
                     "A bank verification reference is required");
         }
+        var payout = payoutRepository.findForUpdate(body.get("payoutId"))
+                .filter(row -> organizerId.equals(row.getOrganizerUserId()))
+                .orElseThrow(() -> new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND));
+        if (!List.of("PENDING", "APPROVED", "PROCESSING").contains(payout.getStatus().name()))
+            return ResponseEntity.status(409).build();
         var account = payoutAccountRepository.findForUpdate(organizerId)
                 .orElseThrow(() -> new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND));
-        account.setVerificationReference(reference);
+        if (!account.matchesRequest(payout) || account.hasBankVerification()) return ResponseEntity.status(409).build();
+        account.setVerificationReference(reference.strip());
         account.setVerificationStatus(PayoutAccountVerificationStatus.VERIFIED);
         account.setIsVerified(true);
         account.setVerifiedAt(java.time.LocalDateTime.now());
         account.setVerifiedBy(jwt.getSubject());
-        return ResponseEntity.ok(payoutAccountRepository.save(account));
+        payoutAccountRepository.save(account);
+        return ResponseEntity.noContent().build();
     }
 
     /**
@@ -172,14 +182,23 @@ public class PayoutController {
     public ResponseEntity<AdminPayoutDetail> getAdminDetail(@PathVariable String id,
             @RequestHeader("Authorization") String authorization) {
         PayoutResponse payout = payoutService.getAdminPayout(id, authorization);
-        boolean accountVerified = payoutAccountRepository.findByOrganizerUserId(payout.getOrganizerUserId())
-                .map(account -> Boolean.TRUE.equals(account.getIsVerified())).orElse(false);
-        List<String> actions = switch (payout.getStatus()) {
-            case PENDING -> List.of("APPROVE", "REJECT", "DISPUTE");
-            case APPROVED -> List.of("RECORD_TRANSFER");
-            case PROCESSING -> List.of("RECORD_TRANSFER");
-            default -> List.of();
-        };
+        var request = payoutRepository.findById(id).orElseThrow(() ->
+                new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND));
+        var matching = payoutAccountRepository.findByOrganizerUserId(payout.getOrganizerUserId())
+                .filter(account -> account.matchesRequest(request));
+        boolean accountVerified = matching.map(account -> account.hasBankVerification()).orElse(false);
+        List<String> actions = new java.util.ArrayList<>();
+        switch (payout.getStatus()) {
+            case PENDING -> {
+                if (matching.isPresent()) actions.add(accountVerified ? "APPROVE" : "VERIFY_ACCOUNT");
+                actions.add("REJECT");
+                actions.add("DISPUTE");
+            }
+            case APPROVED, PROCESSING -> {
+                if (matching.isPresent()) actions.add(accountVerified ? "RECORD_TRANSFER" : "VERIFY_ACCOUNT");
+            }
+            default -> { }
+        }
         return ResponseEntity.ok(new AdminPayoutDetail(payout.getId(), payout.getEventId(), payout.getEventName(),
                 payout.getOrganizerUserId(), payout.getOrganizerName(), payout.getStatus(), payout.getRequestType(),
                 payout.getGrossAmount(), payout.getPlatformFee(), payout.getNetAmount(),

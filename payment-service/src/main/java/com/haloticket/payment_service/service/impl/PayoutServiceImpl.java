@@ -6,6 +6,7 @@ import com.haloticket.payment_service.entity.Payout;
 import com.haloticket.payment_service.enums.PayoutStatus;
 import com.haloticket.payment_service.repository.PayoutRepository;
 import com.haloticket.payment_service.repository.PayoutReconciliationRepository;
+import com.haloticket.payment_service.entity.OrganizerPayoutAccount;
 import com.haloticket.payment_service.repository.OrganizerPayoutAccountRepository;
 import com.haloticket.payment_service.repository.PayoutQuoteRepository;
 import com.haloticket.payment_service.client.EventServiceClient;
@@ -133,10 +134,10 @@ public class PayoutServiceImpl implements PayoutService {
             throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT,
                     "Quote is stale or does not match this request");
         var account = accountRepository.findForUpdate(organizerId).orElseThrow(() -> new org.springframework.web.server.ResponseStatusException(
-                org.springframework.http.HttpStatus.CONFLICT, "Verified payout account required"));
-        if (!Boolean.TRUE.equals(account.getIsVerified()) || account.getAccountVersion() == null ||
+                org.springframework.http.HttpStatus.CONFLICT, "Payout account required"));
+        if (!account.hasBankDetails() ||
                 !account.getAccountVersion().equals(quote.getAccountVersion()))
-            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT, "Payout account changed or is unverified");
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT, "Payout account changed or incomplete");
         // Khóa tài khoản organizer giúp tuần tự hóa các lần rút, kể cả sự kiện chưa có dòng đối soát lịch sử.
         OrganizerFinanceResponse.EventFinanceItem current = getOrganizerFinance(organizerId, authorization).getItems().stream()
                 .filter(i -> request.getEventId().equals(i.getEventId())).findFirst().orElseThrow(() -> new org.springframework.web.server.ResponseStatusException(
@@ -182,12 +183,10 @@ public class PayoutServiceImpl implements PayoutService {
         var sources = financeSources(events.stream().map(EventFinanceSource::getId).toList(), authorization);
         var identity = organizerIdentity(authorization);
         boolean organizerVerified = identity.eligible() && organizerId.equals(identity.userId());
-        boolean accountVerified = accountRepository.findByOrganizerUserId(organizerId)
-                    .map(a -> Boolean.TRUE.equals(a.getIsVerified()) && a.getVerificationReference() != null
-                            && !a.getVerificationReference().startsWith("DEMO-")
-                            && (!a.getVerificationReference().startsWith("CASSO:")
-                                || (a.getIdentityVersion() != null && a.getIdentityVersion().equals(identity.identityVersion()))))
-                    .orElse(false);
+        var bank = accountRepository.findByOrganizerUserId(organizerId);
+        boolean hasAccount = bank.filter(OrganizerPayoutAccount::hasBankDetails).isPresent();
+        boolean staleIdentity = bank.map(a -> a.getIdentityVersion() != null
+                && !a.getIdentityVersion().equals(identity.identityVersion())).orElse(false);
         var allPayouts = payoutRepository.findByOrganizerUserId(organizerId);
         var payoutsByEvent = allPayouts.stream().filter(row -> row.getEventId() != null)
                 .collect(Collectors.groupingBy(Payout::getEventId));
@@ -217,8 +216,8 @@ public class PayoutServiceImpl implements PayoutService {
             if (cancelled) reasons.add("EVENT_CANCELLED");
             else if (!ended) reasons.add("EVENT_NOT_ENDED");
             if (!sourceMatchesBooking) reasons.add("PAYMENT_BOOKING_MISMATCH");
-            if (!accountVerified) reasons.add("PAYOUT_ACCOUNT_UNVERIFIED");
-            if (!organizerVerified) reasons.add("IDENTITY_VERIFICATION_REQUIRED");
+            if (!hasAccount) reasons.add("PAYOUT_ACCOUNT_MISSING");
+            if (staleIdentity || !organizerVerified) reasons.add("IDENTITY_VERIFICATION_REQUIRED");
             if (event.isOrganizerSuspended()) reasons.add("ORGANIZER_SUSPENDED");
             if (available <= 0) reasons.add("NO_AVAILABLE_FUNDS");
             var eligibility = OrganizerFinanceResponse.Eligibility.builder().eligible(reasons.isEmpty()).reasonCodes(reasons).build();
@@ -396,15 +395,14 @@ public class PayoutServiceImpl implements PayoutService {
 
     /**
      * Dựng báo giá và chỉ lưu bản ghi {@code PayoutQuote} (hiệu lực 10 phút) khi không còn lý do chặn.
-     * Tài khoản chưa xác minh sẽ bị thêm mã {@code PAYOUT_ACCOUNT_UNVERIFIED}.
+     * Chỉ cần tài khoản đã lưu ở bước gửi. Admin kiểm tra trước khi duyệt.
      */
     private PayoutQuoteResponse persistQuote(String userId, String eventId, String type, long requested, long maximum,
             com.haloticket.payment_service.entity.OrganizerPayoutAccount account,
             OrganizerFinanceResponse.EventFinanceItem item, List<String> reasons, String processingTime) {
         long version = account == null || account.getAccountVersion() == null ? 0L : account.getAccountVersion();
-        boolean verified = account != null && Boolean.TRUE.equals(account.getIsVerified())
-                && account.getVerificationReference() != null && !reasons.contains("PAYOUT_ACCOUNT_UNVERIFIED");
-        if (!verified && !reasons.contains("PAYOUT_ACCOUNT_UNVERIFIED")) reasons.add("PAYOUT_ACCOUNT_UNVERIFIED");
+        if ((account == null || !account.hasBankDetails()) && !reasons.contains("PAYOUT_ACCOUNT_MISSING"))
+            reasons.add("PAYOUT_ACCOUNT_MISSING");
         boolean eligible = reasons.isEmpty();
         var expires = java.time.LocalDateTime.now().plusMinutes(10);
         String id = java.util.UUID.randomUUID().toString();
@@ -556,6 +554,7 @@ public class PayoutServiceImpl implements PayoutService {
         Payout payout = payoutRepository.findForUpdate(payoutId).orElseThrow(() -> new org.springframework.web.server.ResponseStatusException(
                 org.springframework.http.HttpStatus.NOT_FOUND));
         requireStatus(payout, PayoutStatus.APPROVED);
+        requireReviewedAccount(payout);
         payout.setStatus(PayoutStatus.PROCESSING);
         payout.setProcessingAt(java.time.LocalDateTime.now());
         return mapToResponse(payoutRepository.save(payout));
@@ -574,6 +573,7 @@ public class PayoutServiceImpl implements PayoutService {
         if (reference == null || reference.isBlank() || transferredAt == null || transferredAt.isAfter(java.time.LocalDateTime.now()))
             throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST,
                     "Valid transfer reference and past transfer time are required");
+        requireReviewedAccount(payout);
         payout.setTransferReference(reference);
         payout.setTransferReceiptUrl(receiptUrl);
         payout.setStatus(PayoutStatus.COMPLETED);
@@ -589,6 +589,7 @@ public class PayoutServiceImpl implements PayoutService {
                 .orElseThrow(() -> new org.springframework.web.server.ResponseStatusException(
                         org.springframework.http.HttpStatus.NOT_FOUND, "Payout not found with id: " + payoutId));
         requireStatus(payout, PayoutStatus.PENDING);
+        requireReviewedAccount(payout);
         payout.setStatus(PayoutStatus.APPROVED);
         payout.setApprovedAt(java.time.LocalDateTime.now());
         Payout saved = payoutRepository.save(payout);
@@ -763,7 +764,14 @@ public class PayoutServiceImpl implements PayoutService {
                 .occurredAt(at).publicMessage(reason).build();
     }
 
-    /** Ném 409 nếu lệnh rút không còn ở trạng thái mong đợi (đã bị thay đổi bởi thao tác khác). */
+    /** Kiểm tra tài khoản đã xác minh dưới khóa ghi trước khi duyệt hoặc chi trả. */
+    private void requireReviewedAccount(Payout payout) {
+        accountRepository.findForUpdate(payout.getOrganizerUserId())
+                .filter(account -> account.matchesRequest(payout) && account.hasBankVerification())
+                .orElseThrow(() -> new org.springframework.web.server.ResponseStatusException(
+                        org.springframework.http.HttpStatus.CONFLICT, "Payout account changed or requires bank verification"));
+    }
+
     private void requireStatus(Payout payout, PayoutStatus expected) {
         if (payout.getStatus() != expected) {
             throw new org.springframework.web.server.ResponseStatusException(

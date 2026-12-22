@@ -58,9 +58,20 @@ class PayoutServiceImplTest {
                 };
             });
 
+    private Payout reviewedPayout() {
+        return Payout.builder().id("payout-1").organizerUserId("owner").status(PayoutStatus.PENDING)
+                .accountVersion(1L).bankNameSnapshot("Bank").accountHolderSnapshot("Holder")
+                .accountNumberSnapshot("123456789").build();
+    }
+
     private PayoutServiceImpl service() {
+        var accounts = mock(OrganizerPayoutAccountRepository.class);
+        when(accounts.findForUpdate("owner")).thenReturn(Optional.of(OrganizerPayoutAccount.builder()
+                .organizerUserId("owner").bankName("Bank").accountHolder("Holder").accountNumber("123456789")
+                .accountVersion(1L).isVerified(true).verificationReference("test-ref")
+                .verificationStatus(com.haloticket.payment_service.enums.PayoutAccountVerificationStatus.VERIFIED).build()));
         return new PayoutServiceImpl(payoutRepository,
-                proxy(PayoutReconciliationRepository.class), proxy(OrganizerPayoutAccountRepository.class),
+                proxy(PayoutReconciliationRepository.class), accounts,
                 proxy(EventServiceClient.class), proxy(UserServiceClient.class), proxy(BookingServiceClient.class),
                 proxy(OutboxEventRepository.class), proxy(PayoutQuoteRepository.class));
     }
@@ -122,7 +133,7 @@ class PayoutServiceImplTest {
 
     @Test
     void approvalDoesNotMarkPayoutAsTransferred() {
-        payout = Payout.builder().id("payout-1").status(PayoutStatus.PENDING).build();
+        payout = reviewedPayout();
 
         var response = service().approvePayout("payout-1");
 
@@ -206,7 +217,7 @@ class PayoutServiceImplTest {
 
     @Test
     void approvedDisbursementCanBeCompletedDirectlyWithBankEvidence() {
-        Payout payout = Payout.builder().id("payout-1").status(PayoutStatus.PENDING).build();
+        Payout payout = reviewedPayout();
         whenFindPayout(payout);
         LocalDateTime transferredAt = LocalDateTime.now().minusMinutes(1);
         assertThatThrownBy(() -> service().completeDisbursement("payout-1", "bank-ref", transferredAt, null))
@@ -524,6 +535,35 @@ class PayoutServiceImplTest {
         assertThat(fixture.payouts).isEmpty();
     }
 
+    @Test
+    void bankReviewIsRequiredForApprovalAndPaymentButNotSubmission() {
+        var fixture = financeFixture();
+        var account = fixture.account;
+        account.setIsVerified(false);
+        account.setVerificationReference(null);
+        var service = fixture.service;
+        var quote = service.quotePayout("user-1", "Bearer token", "event-1", "FINAL_SETTLEMENT", null);
+        assertThat(quote.isEligible()).isTrue();
+        var pending = service.requestPayout("user-1", "Bearer token",
+                request(quote, "FINAL_SETTLEMENT", 1000L), "pending-bank-review");
+        assertThat(pending.getStatus()).isEqualTo(PayoutStatus.PENDING);
+        var id = pending.getId();
+        assertThatThrownBy(() -> service.approvePayout(id)).hasMessageContaining("409");
+        account.setIsVerified(true);
+        account.setVerificationReference("DEMO-LOCAL-ONLY-example");
+        assertThatThrownBy(() -> service.approvePayout(id)).hasMessageContaining("409");
+        account.setVerificationReference("review-reference");
+        account.setAccountNumber("0000000000");
+        assertThatThrownBy(() -> service.approvePayout(id)).hasMessageContaining("409");
+        account.setAccountNumber("1234567890");
+        assertThat(service.approvePayout(id).getStatus()).isEqualTo(PayoutStatus.APPROVED);
+        account.setAccountVersion(2L);
+        assertThatThrownBy(() -> service.startDisbursement(id)).hasMessageContaining("409");
+        assertThatThrownBy(() -> service.completeDisbursement(id, "reference", LocalDateTime.now().minusMinutes(1), null))
+                .hasMessageContaining("409");
+        assertThat(fixture.payouts.getFirst().getStatus()).isEqualTo(PayoutStatus.APPROVED);
+    }
+
     private Fixture financeFixture() { return financeFixture(null, true); }
 
     private Fixture financeFixture(OutboxEventRepository customPayments) { return financeFixture(customPayments, true); }
@@ -532,7 +572,8 @@ class PayoutServiceImplTest {
         var rec = PayoutReconciliation.builder().eventId("event-1").organizerUserId("user-1").grossCollected(1000L)
                 .platformFees(0L).refunds(0L).heldAmount(0L).confirmedAt(LocalDateTime.now().minusDays(1)).build();
         var account = OrganizerPayoutAccount.builder().organizerUserId("user-1").accountHolder("Test User")
-                .accountNumber("1234567890").bankName("Test Bank").isVerified(true).verificationReference("verified")
+                .accountNumber("1234567890").bankName("Test Bank").isVerified(true)
+                .verificationStatus(com.haloticket.payment_service.enums.PayoutAccountVerificationStatus.VERIFIED).verificationReference("verified")
                 .accountVersion(1L).build();
         var event = new EventFinanceSource(); event.setId("event-1"); event.setTitle("Test Event");
         event.setEndTime(LocalDateTime.now().minusDays(1));
@@ -570,7 +611,7 @@ class PayoutServiceImplTest {
             case "findById", "findForUpdate" -> Optional.ofNullable(quotes.get(args[0]));
             default -> throw new UnsupportedOperationException(method);
         });
-        return new Fixture(new PayoutServiceImpl(payoutRepo, recRepo, accountRepo, events, users, bookings, payments, quoteRepo), savedPayouts, rec, kycEligible, event);
+        return new Fixture(new PayoutServiceImpl(payoutRepo, recRepo, accountRepo, events, users, bookings, payments, quoteRepo), savedPayouts, rec, kycEligible, event, account);
     }
 
     private interface MethodCall { Object call(String method, Object[] args) throws Throwable; }
@@ -578,5 +619,5 @@ class PayoutServiceImplTest {
     private static <T> T proxy(Class<T> type, MethodCall call) {
         return (T) Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type}, (proxy, method, args) -> call.call(method.getName(), args));
     }
-    private record Fixture(PayoutServiceImpl service, List<Payout> payouts, PayoutReconciliation reconciliation, AtomicBoolean kycEligible, EventFinanceSource event) {}
+    private record Fixture(PayoutServiceImpl service, List<Payout> payouts, PayoutReconciliation reconciliation, AtomicBoolean kycEligible, EventFinanceSource event, OrganizerPayoutAccount account) {}
 }

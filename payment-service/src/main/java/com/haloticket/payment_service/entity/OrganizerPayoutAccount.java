@@ -76,6 +76,26 @@ public class OrganizerPayoutAccount {
     @Column(name = "updated_at")
     private LocalDateTime updatedAt;
 
+    public boolean hasBankDetails() {
+        return accountVersion != null && bankName != null && !bankName.isBlank()
+                && accountHolder != null && !accountHolder.isBlank()
+                && accountNumber != null && !accountNumber.isBlank();
+    }
+
+    public boolean matchesRequest(Payout payout) {
+        return hasBankDetails() && organizerUserId != null && organizerUserId.equals(payout.getOrganizerUserId())
+                && accountVersion.equals(payout.getAccountVersion())
+                && bankName.equals(payout.getBankNameSnapshot())
+                && accountHolder.equals(payout.getAccountHolderSnapshot())
+                && accountNumber.equals(payout.getAccountNumberSnapshot());
+    }
+
+    public boolean hasBankVerification() {
+        return Boolean.TRUE.equals(isVerified) && verificationStatus == PayoutAccountVerificationStatus.VERIFIED
+                && verificationReference != null && !verificationReference.isBlank()
+                && !verificationReference.strip().toUpperCase(java.util.Locale.ROOT).startsWith("DEMO-");
+    }
+
     /** Trước khi lưu: gán thời điểm tạo, cập nhật; mặc định chưa xác minh ({@code UNVERIFIED}) và phiên bản tài khoản là 1. */
     @PrePersist
     protected void onCreate() {
